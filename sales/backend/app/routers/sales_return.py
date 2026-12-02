@@ -1,4 +1,3 @@
-
 from decimal import Decimal
 
 from fastapi import APIRouter, Depends, HTTPException, status
@@ -38,8 +37,6 @@ router = APIRouter(
 )
 
 
-# GET ALL SALES RETURNS
-
 @router.get(
     "",
     response_model=list[SalesReturnResponse],
@@ -77,8 +74,6 @@ def get_returns(
         for record, adjustment in results
     ]
 
-
-# GET SINGLE SALES RETURN
 
 @router.get(
     "/{return_id}",
@@ -125,8 +120,6 @@ def get_return(
         "adjustment": adjustment,
     }
 
-
-# CREATE SALES RETURN
 
 @router.post(
     "",
@@ -252,8 +245,6 @@ def create_return(
         raise
 
 
-# PROCESS INVENTORY INSPECTION
-
 @router.patch(
     "/{return_id}/inspection",
     response_model=dict,
@@ -316,7 +307,6 @@ def process_return_inspection(
         refund_status = "Not Required"
 
         if accepted_quantity > 0:
-
             if adjusted_amount <= 0:
                 raise HTTPException(
                     status_code=status.HTTP_400_BAD_REQUEST,
@@ -380,10 +370,8 @@ def process_return_inspection(
 
             if ar_record.balance == 0:
                 ar_record.status = "Paid"
-
             elif current_amount_paid > 0:
                 ar_record.status = "Partially Paid"
-
             else:
                 ar_record.status = "Unpaid"
 
@@ -406,11 +394,14 @@ def process_return_inspection(
 
         if accepted_quantity == 0:
             return_record.status = "Rejected"
+        elif refund_amount > 0:
+            return_record.status = "Inspection Completed"
         else:
             return_record.status = "Completed"
 
         db.commit()
         db.refresh(adjustment)
+        db.refresh(return_record)
 
         return {
             "message": (
@@ -438,8 +429,6 @@ def process_return_inspection(
         raise
 
 
-# PROCESS CUSTOMER REFUND
-
 @router.patch(
     "/{return_id}/refund",
     response_model=dict,
@@ -464,12 +453,35 @@ def process_return_refund(
                 detail="Sales return adjustment not found.",
             )
 
+        return_record = db.scalar(
+            select(SalesReturn)
+            .where(
+                SalesReturn.return_id == return_id
+            )
+            .with_for_update()
+        )
+
+        if return_record is None:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail="Sales return not found.",
+            )
+
         if adjustment.refund_status != "Pending":
             raise HTTPException(
                 status_code=status.HTTP_409_CONFLICT,
                 detail=(
                     "This refund is not pending or "
                     "has already been processed."
+                ),
+            )
+
+        if return_record.status != "Inspection Completed":
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail=(
+                    "This return is not awaiting "
+                    "refund processing."
                 ),
             )
 
@@ -511,12 +523,16 @@ def process_return_refund(
         adjustment.refunded_at = refund_data.refunded_at
         adjustment.refund_status = "Completed"
 
+        return_record.status = "Completed"
+
         db.commit()
         db.refresh(adjustment)
+        db.refresh(return_record)
 
         return {
             "message": "Refund successfully recorded.",
-            "return_id": adjustment.return_id,
+            "return_id": return_record.return_id,
+            "status": return_record.status,
             "adjustment_id": adjustment.adjustment_id,
             "refund_amount": adjustment.refund_amount,
             "refund_method": adjustment.refund_method,

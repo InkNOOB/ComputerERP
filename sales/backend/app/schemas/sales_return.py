@@ -61,7 +61,7 @@ class SalesReturnResponse(BaseModel):
     status: Literal[
     "Accepted",
     "Rejected",
-    "Completed",
     "Inspection Completed",
+    "Completed",
 ]
     adjustment: SalesReturnAdjustmentResponse | None = None
