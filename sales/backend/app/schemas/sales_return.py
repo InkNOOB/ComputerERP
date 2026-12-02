@@ -58,5 +58,10 @@ class SalesReturnResponse(BaseModel):
     quantity: int
     reason: str | None = None
     return_amount: Decimal | None = None
-    status: Literal["Accepted", "Rejected", "Completed"]
+    status: Literal[
+    "Accepted",
+    "Rejected",
+    "Completed",
+    "Inspection Completed",
+]
     adjustment: SalesReturnAdjustmentResponse | None = None
