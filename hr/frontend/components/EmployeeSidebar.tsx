@@ -26,12 +26,12 @@ const COLORS = {
 
 // Department dashboard links
 const DEPARTMENT_DASHBOARDS: Record<string, string | null> = {
-  HR: null,
-  Inventory: "https://computer-erp-inventory-frontend.vercel.app",
+  HR: "https://computer-erp-hr-frontend.vercel.app/dashboard",
+  IN: "https://computer-erp-inventory-frontend.vercel.app",
   Finance: null,
   Management: null,
   Procurement: null,
-  Production: null,
+  PD: "https://computer-erp-production.vercel.app/dashboard",
 };
 
 const NAV = [
