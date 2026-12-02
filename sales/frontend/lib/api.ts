@@ -355,6 +355,7 @@ export const paymentCollectionAPI = {
 
 // SALES RETURNS
 
+
 export const salesReturnAPI = {
   getAll: () =>
     request<SalesReturn[]>("/api/returns"),
@@ -372,17 +373,27 @@ export const salesReturnAPI = {
     request<{
       message: string;
       return_id: number;
+      status: "Completed";
       adjustment_id: number;
+      adjusted_amount: string | number;
+      ar_reduction_amount: string | number;
       refund_amount: string | number;
-      refund_method: "Cash" | "E-Wallet";
+      refund_method: "Cash" | "E-Wallet" | null;
       refund_reference: string | null;
-      refunded_at: string;
-      refund_status: "Completed";
+      refunded_at: string | null;
+      refund_status: "Completed" | "Not Required";
+      accounts_receivable: {
+        amount_due: string | number;
+        amount_paid: string | number;
+        balance: string | number;
+        status: string;
+      };
     }>(`/api/returns/${returnId}/refund`, {
       method: "PATCH",
       body: JSON.stringify(data),
     }),
 };
+
 
 // ON-HAND STOCK
 

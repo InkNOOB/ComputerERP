@@ -36,6 +36,7 @@ from app.routers.accounts_receivable import router as accounts_receivable_router
 from app.routers.payment_collection import router as payment_collection_router
 from app.routers.sales_return import router as sales_return_router
 from app.routers.stock import router as stock_router
+from app.routers.attendance import router as attendance_router
 
 
 # Authentication routers
@@ -124,7 +125,7 @@ app.include_router(accounts_receivable_router)
 app.include_router(payment_collection_router)
 app.include_router(sales_return_router)
 app.include_router(stock_router)
-
+app.include_router(attendance_router)
 
 @app.get("/")
 def home():

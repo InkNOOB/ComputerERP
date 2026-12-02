@@ -3,7 +3,7 @@ from datetime import date, datetime
 from decimal import Decimal
 from typing import Literal
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 
 class SalesReturnCreate(BaseModel):
@@ -15,19 +15,16 @@ class SalesReturnCreate(BaseModel):
     return_amount: Decimal | None = Field(default=None, ge=0)
 
 
-class SalesReturnInspectionRequest(BaseModel):
-    accepted_quantity: int = Field(ge=0)
-    item_condition: Literal["Good", "Damaged", "Defective"]
-    inspection_remarks: str | None = None
-
-
 class SalesReturnRefundRequest(BaseModel):
-    refund_method: Literal["Cash", "E-Wallet"]
-    refund_reference: str | None = Field(
-        default=None,
-        max_length=100,
-    )
-    refunded_at: datetime
+    refund_method: Literal["Cash", "E-Wallet"] | None = None
+    refund_reference: str | None = Field(default=None, max_length=100)
+    refunded_at: datetime | None = None
+
+    @model_validator(mode="after")
+    def validate_refund_details(self):
+        if self.refund_reference is not None:
+            self.refund_reference = self.refund_reference.strip() or None
+        return self
 
 
 class SalesReturnAdjustmentResponse(BaseModel):
@@ -35,8 +32,8 @@ class SalesReturnAdjustmentResponse(BaseModel):
 
     adjustment_id: int
     return_id: int
-    accepted_quantity: int
-    item_condition: Literal["Good", "Damaged", "Defective"]
+    accepted_quantity: int | None = None
+    item_condition: Literal["Good", "Damaged", "Defective"] | None = None
     inspection_remarks: str | None = None
     adjusted_amount: Decimal
     ar_reduction_amount: Decimal
@@ -59,9 +56,9 @@ class SalesReturnResponse(BaseModel):
     reason: str | None = None
     return_amount: Decimal | None = None
     status: Literal[
-    "Accepted",
-    "Rejected",
-    "Inspection Completed",
-    "Completed",
-]
+        "Accepted",
+        "Rejected",
+        "Inspection Completed",
+        "Completed",
+    ]
     adjustment: SalesReturnAdjustmentResponse | None = None

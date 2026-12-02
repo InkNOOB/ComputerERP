@@ -1,16 +1,11 @@
 
 export type SalesReturnStatus =
   | "Accepted"
+  | "Inspection Completed"
   | "Rejected"
   | "Completed";
 
-export type SalesReturnItemCondition =
-  | "Good"
-  | "Damaged"
-  | "Defective";
-
 export type SalesReturnRefundStatus =
-  | "Pending"
   | "Completed"
   | "Not Required";
 
@@ -21,8 +16,8 @@ export type SalesReturnRefundMethod =
 export interface SalesReturnAdjustment {
   adjustment_id: number;
   return_id: number;
-  accepted_quantity: number;
-  item_condition: SalesReturnItemCondition;
+  accepted_quantity: number | null;
+  item_condition: "Good" | "Damaged" | "Defective" | null;
   inspection_remarks: string | null;
   adjusted_amount: string | number;
   ar_reduction_amount: string | number;
@@ -56,7 +51,7 @@ export interface SalesReturnCreate {
 }
 
 export interface SalesReturnRefund {
-  refund_method: SalesReturnRefundMethod;
-  refund_reference: string | null;
-  refunded_at: string;
+  refund_method?: SalesReturnRefundMethod | null;
+  refund_reference?: string | null;
+  refunded_at?: string | null;
 }

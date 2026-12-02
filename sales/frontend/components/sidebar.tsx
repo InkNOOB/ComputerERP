@@ -1,4 +1,3 @@
-
 "use client";
 
 import { useState } from "react";
@@ -8,7 +7,12 @@ import { authAPI, type AuthUser } from "../lib/api";
 import { useAuth } from "@/contexts/auth-context";
 import { getRoleName, isAdminRole } from "@/lib/roles";
 
-type ProfileTab = "profile" | "edit" | "password";
+type ProfileTab =
+  | "profile"
+  | "edit"
+  | "password"
+  | "attendance"
+  | "payroll";
 
 const menuItems = [
   { name: "Dashboard", href: "/", icon: "⌂" },
@@ -202,9 +206,16 @@ export default function Sidebar() {
 
   const labelClass = "text-xs font-semibold text-[#52666B]";
 
+  const profileTabs: { id: ProfileTab; label: string }[] = [
+    { id: "profile", label: "Profile" },
+    { id: "edit", label: "Edit Profile" },
+    { id: "password", label: "Password" },
+    { id: "attendance", label: "Attendance" },
+    { id: "payroll", label: "Payroll" },
+  ];
+
   return (
     <>
-      {/* Mobile menu button */}
       <button
         type="button"
         onClick={() => {
@@ -227,7 +238,6 @@ export default function Sidebar() {
         </svg>
       </button>
 
-      {/* Mobile sidebar overlay */}
       {mobileOpen && (
         <button
           type="button"
@@ -237,7 +247,6 @@ export default function Sidebar() {
         />
       )}
 
-      {/* Sidebar */}
       <aside
         id="sales-sidebar"
         onMouseEnter={() => setHovered(true)}
@@ -248,11 +257,8 @@ export default function Sidebar() {
           mobileOpen
             ? "translate-x-0"
             : "-translate-x-full md:translate-x-0"
-        } ${
-          collapsed ? "md:w-[72px]" : "md:w-[250px]"
-        }`}
+        } ${collapsed ? "md:w-[72px]" : "md:w-[250px]"}`}
       >
-        {/* Sidebar Header */}
         <div
           className={`flex h-[88px] shrink-0 items-center ${
             collapsed ? "justify-center" : "gap-3 px-5"
@@ -274,7 +280,6 @@ export default function Sidebar() {
           )}
         </div>
 
-        {/* Navigation */}
         <nav className="flex-1 space-y-1.5 overflow-x-hidden overflow-y-auto px-2.5 py-2">
           {menuItems
             .filter(
@@ -323,7 +328,6 @@ export default function Sidebar() {
             })}
         </nav>
 
-        {/* Account and Logout */}
         <div className="shrink-0 space-y-2 px-2.5 pb-4 pt-3">
           <button
             type="button"
@@ -385,7 +389,6 @@ export default function Sidebar() {
         </div>
       </aside>
 
-      {/* Account Profile Modal */}
       {profileOpen && (
         <div
           className="fixed inset-0 z-[100] flex items-center justify-center bg-black/40 p-3 backdrop-blur-[2px] sm:p-4"
@@ -396,7 +399,7 @@ export default function Sidebar() {
             role="dialog"
             aria-modal="true"
             aria-labelledby="profile-title"
-            className="max-h-[calc(100dvh-24px)] w-full max-w-md overflow-hidden rounded-2xl bg-white shadow-2xl"
+            className="max-h-[calc(100dvh-24px)] w-full max-w-4xl overflow-hidden rounded-2xl bg-white shadow-2xl"
             onClick={(event) => event.stopPropagation()}
           >
             <div className="flex items-center justify-between bg-[#315F68] px-5 py-4 sm:px-6 sm:py-5">
@@ -408,7 +411,7 @@ export default function Sidebar() {
                   Account Profile
                 </h2>
                 <p className="mt-1 text-xs text-[#DCE7EA]">
-                  Manage your account information
+                  Manage your account information and records
                 </p>
               </div>
 
@@ -423,31 +426,26 @@ export default function Sidebar() {
               </button>
             </div>
 
-            {/* Profile Tabs */}
-            <div className="flex border-b border-gray-200 bg-[#F8FAFA] px-2 sm:px-4">
-              {(
-                [
-                  { id: "profile", label: "Profile" },
-                  { id: "edit", label: "Edit Profile" },
-                  { id: "password", label: "Password" },
-                ] as { id: ProfileTab; label: string }[]
-              ).map((tab) => (
-                <button
-                  key={tab.id}
-                  type="button"
-                  onClick={() => {
-                    setActiveTab(tab.id);
-                    resetMessages();
-                  }}
-                  className={`flex-1 border-b-2 px-1 py-3 text-xs font-semibold transition-colors sm:px-2 ${
-                    activeTab === tab.id
-                      ? "border-[#315F68] text-[#315F68]"
-                      : "border-transparent text-gray-500 hover:text-[#315F68]"
-                  }`}
-                >
-                  {tab.label}
-                </button>
-              ))}
+            <div className="overflow-x-auto border-b border-gray-200 bg-[#F8FAFA]">
+              <div className="flex min-w-max px-2 sm:px-4">
+                {profileTabs.map((tab) => (
+                  <button
+                    key={tab.id}
+                    type="button"
+                    onClick={() => {
+                      setActiveTab(tab.id);
+                      resetMessages();
+                    }}
+                    className={`shrink-0 border-b-2 px-4 py-3 text-xs font-semibold transition-colors ${
+                      activeTab === tab.id
+                        ? "border-[#315F68] text-[#315F68]"
+                        : "border-transparent text-gray-500 hover:text-[#315F68]"
+                    }`}
+                  >
+                    {tab.label}
+                  </button>
+                ))}
+              </div>
             </div>
 
             <div className="max-h-[calc(100dvh-210px)] overflow-y-auto p-4 sm:p-6">
@@ -463,9 +461,7 @@ export default function Sidebar() {
                   <p className="text-sm font-semibold text-red-700">
                     Unable to load profile
                   </p>
-                  <p className="mt-2 text-xs text-red-600">
-                    {error}
-                  </p>
+                  <p className="mt-2 text-xs text-red-600">{error}</p>
                   <button
                     type="button"
                     onClick={handleOpenProfile}
@@ -489,7 +485,7 @@ export default function Sidebar() {
                   )}
 
                   {activeTab === "profile" && (
-                    <div>
+                    <div className="mx-auto max-w-xl">
                       <div className="mb-6 flex flex-col items-center border-b border-gray-200 pb-6">
                         <div className="flex h-20 w-20 items-center justify-center rounded-full bg-[#DCEBEC] text-3xl font-bold uppercase text-[#315F68]">
                           {profile.username?.charAt(0) || "U"}
@@ -536,12 +532,10 @@ export default function Sidebar() {
                   {activeTab === "edit" && (
                     <form
                       onSubmit={handleUpdateProfile}
-                      className="space-y-5"
+                      className="mx-auto max-w-xl space-y-5"
                     >
                       <div>
-                        <label className={labelClass}>
-                          Username
-                        </label>
+                        <label className={labelClass}>Username</label>
                         <input
                           type="text"
                           value={username}
@@ -557,9 +551,7 @@ export default function Sidebar() {
                       </div>
 
                       <div>
-                        <label className={labelClass}>
-                          Email Address
-                        </label>
+                        <label className={labelClass}>Email Address</label>
                         <input
                           type="email"
                           value={email}
@@ -587,7 +579,7 @@ export default function Sidebar() {
                   {activeTab === "password" && (
                     <form
                       onSubmit={handleChangePassword}
-                      className="space-y-5"
+                      className="mx-auto max-w-xl space-y-5"
                     >
                       <div>
                         <label className={labelClass}>
@@ -607,9 +599,7 @@ export default function Sidebar() {
                       </div>
 
                       <div>
-                        <label className={labelClass}>
-                          New Password
-                        </label>
+                        <label className={labelClass}>New Password</label>
                         <input
                           type="password"
                           value={newPassword}
@@ -655,6 +645,81 @@ export default function Sidebar() {
                       </button>
                     </form>
                   )}
+
+                  {activeTab === "attendance" && (
+                    <div className="space-y-4">
+                      <div>
+                        <h3 className="text-sm font-bold text-[#24363B]">
+                          Attendance Records
+                        </h3>
+                        <p className="mt-1 text-xs text-gray-500">
+                          Your recorded time-in and time-out history.
+                        </p>
+                      </div>
+
+                      <div className="overflow-x-auto rounded-lg border border-gray-200">
+                        <table className="w-full min-w-[560px] text-left text-xs">
+                          <thead className="bg-[#F8FAFA] text-gray-600">
+                            <tr>
+                              <th className="px-4 py-3">Date</th>
+                              <th className="px-4 py-3">Time In</th>
+                              <th className="px-4 py-3">Time Out</th>
+                              <th className="px-4 py-3">Status</th>
+                            </tr>
+                          </thead>
+                          <tbody>
+                            <tr>
+                              <td
+                                colSpan={4}
+                                className="px-4 py-12 text-center text-gray-500"
+                              >
+                                Attendance records will appear here once HR
+                                integration is connected.
+                              </td>
+                            </tr>
+                          </tbody>
+                        </table>
+                      </div>
+                    </div>
+                  )}
+
+                  {activeTab === "payroll" && (
+                    <div className="space-y-4">
+                      <div>
+                        <h3 className="text-sm font-bold text-[#24363B]">
+                          Payroll Records
+                        </h3>
+                        <p className="mt-1 text-xs text-gray-500">
+                          Your semi-monthly salary and payment history.
+                        </p>
+                      </div>
+
+                      <div className="overflow-x-auto rounded-lg border border-gray-200">
+                        <table className="w-full min-w-[680px] text-left text-xs">
+                          <thead className="bg-[#F8FAFA] text-gray-600">
+                            <tr>
+                              <th className="px-4 py-3">Pay Period</th>
+                              <th className="px-4 py-3">Gross Salary</th>
+                              <th className="px-4 py-3">Deductions</th>
+                              <th className="px-4 py-3">Net Salary</th>
+                              <th className="px-4 py-3">Payment Status</th>
+                            </tr>
+                          </thead>
+                          <tbody>
+                            <tr>
+                              <td
+                                colSpan={5}
+                                className="px-4 py-12 text-center text-gray-500"
+                              >
+                                Payroll records will appear here once HR and
+                                Finance integration is connected.
+                              </td>
+                            </tr>
+                          </tbody>
+                        </table>
+                      </div>
+                    </div>
+                  )}
                 </>
               ) : null}
             </div>
@@ -673,7 +738,6 @@ export default function Sidebar() {
         </div>
       )}
 
-      {/* Logout Confirmation Modal */}
       {logoutConfirmOpen && (
         <div
           className="fixed inset-0 z-[120] flex items-center justify-center bg-black/75 p-4 backdrop-blur-sm"

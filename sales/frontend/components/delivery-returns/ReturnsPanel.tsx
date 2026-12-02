@@ -16,7 +16,6 @@ import type { SalesOrder, SalesOrderItem } from "../../types/order";
 import type {
   SalesReturn,
   SalesReturnCreate,
-  SalesReturnRefund,
   SalesReturnRefundMethod,
 } from "../../types/return";
 
@@ -31,55 +30,36 @@ const getTodayDate = () => {
   const year = date.getFullYear();
   const month = String(date.getMonth() + 1).padStart(2, "0");
   const day = String(date.getDate()).padStart(2, "0");
-
   return `${year}-${month}-${day}`;
 };
 
-const getLocalDateTime = () => {
-  const date = new Date();
-  const offset = date.getTimezoneOffset() * 60000;
-
-  return new Date(date.getTime() - offset)
-    .toISOString()
-    .slice(0, 16);
-};
-
-const formatReturnDate = (dateValue: string) => {
-  const datePart = String(dateValue).split("T")[0];
+const formatReturnDate = (value: string) => {
+  const datePart = String(value).split("T")[0];
   const [year, month, day] = datePart.split("-");
-
-  if (!year || !month || !day) return datePart;
-
-  return `${month}/${day}/${year}`;
+  return year && month && day
+    ? `${month}/${day}/${year}`
+    : datePart;
 };
 
-const formatDateTime = (dateValue: string | null | undefined) => {
-  if (!dateValue) return "—";
+const formatDateTime = (value: string | null | undefined) => {
+  if (!value) return "—";
 
-  const date = new Date(dateValue);
-
-  if (Number.isNaN(date.getTime())) return "—";
-
-  return date.toLocaleString("en-PH", {
+  return new Date(value).toLocaleString("en-PH", {
     dateStyle: "medium",
     timeStyle: "short",
   });
 };
 
-const statusClass = (value: string) => {
-  switch (value) {
-    case "Accepted":
-      return "bg-blue-100 text-blue-700";
+const statusStyle = (status: string) => {
+  switch (status) {
     case "Completed":
-      return "bg-green-100 text-green-700";
+      return "bg-green-100 text-green-800";
+    case "Inspection Completed":
+      return "bg-blue-100 text-blue-800";
     case "Rejected":
-      return "bg-red-100 text-red-700";
-    case "Pending":
-      return "bg-amber-100 text-amber-700";
-    case "Not Required":
-      return "bg-gray-100 text-gray-600";
+      return "bg-red-100 text-red-800";
     default:
-      return "bg-gray-100 text-gray-600";
+      return "bg-gray-100 text-gray-700";
   }
 };
 
@@ -93,26 +73,23 @@ export default function ReturnsPage() {
   const [search, setSearch] = useState("");
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
-  const [processingRefund, setProcessingRefund] = useState(false);
-
   const [error, setError] = useState("");
   const [success, setSuccess] = useState("");
 
   const [showForm, setShowForm] = useState(false);
+  const [selectedReturn, setSelectedReturn] = useState<SalesReturn | null>(
+    null
+  );
+
   const [orderDetailId, setOrderDetailId] = useState("");
   const [returnDate, setReturnDate] = useState("");
   const [quantity, setQuantity] = useState("1");
   const [reason, setReason] = useState("");
   const [returnAmount, setReturnAmount] = useState("");
 
-  const [selectedReturn, setSelectedReturn] =
-    useState<SalesReturn | null>(null);
-
-  const [showRefundForm, setShowRefundForm] = useState(false);
   const [refundMethod, setRefundMethod] =
     useState<SalesReturnRefundMethod>("Cash");
   const [refundReference, setRefundReference] = useState("");
-  const [refundedAt, setRefundedAt] = useState("");
 
   const loadData = useCallback(async () => {
     setLoading(true);
@@ -138,6 +115,14 @@ export default function ReturnsPage() {
       setInvoices(invoiceData);
       setCustomers(customerData);
       setItems(itemData);
+
+      setSelectedReturn((current) =>
+        current
+          ? returnData.find(
+              (record) => record.return_id === current.return_id
+            ) ?? null
+          : null
+      );
     } catch (err) {
       setError(
         err instanceof Error
@@ -154,19 +139,8 @@ export default function ReturnsPage() {
     void loadData();
   }, [loadData]);
 
-  const orderMap = useMemo(
-    () => new Map(orders.map((order) => [order.order_id, order])),
-    [orders]
-  );
-
   const customerMap = useMemo(
-    () =>
-      new Map(
-        customers.map((customer) => [
-          customer.customer_id,
-          customer,
-        ])
-      ),
+    () => new Map(customers.map((customer) => [customer.customer_id, customer])),
     [customers]
   );
 
@@ -180,19 +154,29 @@ export default function ReturnsPage() {
     [invoices]
   );
 
+  const orderForReturn = (record: SalesReturn) =>
+    orders.find((order) =>
+      order.details.some(
+        (detail) => detail.order_detail_id === record.Order_Detail_ID
+      )
+    );
+
+  const detailForReturn = (record: SalesReturn) =>
+    orderForReturn(record)?.details.find(
+      (detail) => detail.order_detail_id === record.Order_Detail_ID
+    );
+
   const returnedQuantities = useMemo(() => {
     const totals = new Map<number, number>();
 
-    returns.forEach((record) => {
-      if (record.status === "Rejected") return;
-
-      const current = totals.get(record.Order_Detail_ID) ?? 0;
-
-      totals.set(
-        record.Order_Detail_ID,
-        current + record.quantity
-      );
-    });
+    returns
+      .filter((record) => record.status !== "Rejected")
+      .forEach((record) => {
+        totals.set(
+          record.Order_Detail_ID,
+          (totals.get(record.Order_Detail_ID) ?? 0) + record.quantity
+        );
+      });
 
     return totals;
   }, [returns]);
@@ -207,7 +191,6 @@ export default function ReturnsPage() {
             .filter((detail) => {
               const returned =
                 returnedQuantities.get(detail.order_detail_id) ?? 0;
-
               return returned < detail.quantity;
             })
             .map((detail) => ({
@@ -231,8 +214,7 @@ export default function ReturnsPage() {
 
   const calculatedAmount =
     selectedDetail && Number(quantity) > 0
-      ? (Number(selectedDetail.line_total) /
-          selectedDetail.quantity) *
+      ? (Number(selectedDetail.line_total) / selectedDetail.quantity) *
         Number(quantity)
       : 0;
 
@@ -246,51 +228,42 @@ export default function ReturnsPage() {
     0
   );
 
-  const pendingRefunds = returns.filter(
-    (record) => record.adjustment?.refund_status === "Pending"
-  ).length;
-
   const filteredReturns = useMemo(() => {
     const term = search.trim().toLowerCase();
-
     if (!term) return returns;
 
     return returns.filter((record) => {
-      const relatedOrder = orderMap.get(
-        orders.find((order) =>
-          order.details.some(
-            (detail) =>
-              detail.order_detail_id === record.Order_Detail_ID
-          )
-        )?.order_id ?? -1
+      const order = orders.find((item) =>
+        item.details.some(
+          (detail) => detail.order_detail_id === record.Order_Detail_ID
+        )
       );
 
-      const customerName = relatedOrder
-        ? customerMap.get(relatedOrder.customer_id)?.name ?? ""
+      const customerName = order
+        ? customerMap.get(order.customer_id)?.name ?? ""
         : "";
 
-      const relatedDetail = relatedOrder?.details.find(
-        (detail) =>
-          detail.order_detail_id === record.Order_Detail_ID
+      const detail = order?.details.find(
+        (item) => item.order_detail_id === record.Order_Detail_ID
       );
 
-      const itemName = relatedDetail
-        ? itemMap.get(relatedDetail.IM_ID)?.Item_Name ?? ""
+      const itemName = detail
+        ? itemMap.get(detail.IM_ID)?.Item_Name ?? ""
         : "";
 
-      return (
-        String(record.return_id).includes(term) ||
-        String(record.invoice_id).includes(term) ||
-        String(relatedOrder?.order_id ?? "").includes(term) ||
-        customerName.toLowerCase().includes(term) ||
-        itemName.toLowerCase().includes(term) ||
-        record.status.toLowerCase().includes(term) ||
-        (record.adjustment?.refund_status ?? "")
-          .toLowerCase()
-          .includes(term)
-      );
+      return [
+        record.return_id,
+        record.invoice_id,
+        order?.order_id ?? "",
+        customerName,
+        itemName,
+        record.status,
+      ]
+        .join(" ")
+        .toLowerCase()
+        .includes(term);
     });
-  }, [returns, orders, orderMap, customerMap, itemMap]);
+  }, [returns, orders, customerMap, itemMap]);
 
   function resetForm() {
     setOrderDetailId("");
@@ -299,14 +272,6 @@ export default function ReturnsPage() {
     setReason("");
     setReturnAmount("");
     setShowForm(false);
-  }
-
-  function closeRefundForm() {
-    setShowRefundForm(false);
-    setSelectedReturn(null);
-    setRefundMethod("Cash");
-    setRefundReference("");
-    setRefundedAt("");
   }
 
   async function handleCreateReturn() {
@@ -340,9 +305,9 @@ export default function ReturnsPage() {
     if (
       returnAmount.trim() &&
       (!Number.isFinite(Number(returnAmount)) ||
-        Number(returnAmount) < 0)
+        Number(returnAmount) <= 0)
     ) {
-      setError("Please enter a valid non-negative return amount.");
+      setError("Return amount must be greater than zero.");
       return;
     }
 
@@ -362,40 +327,29 @@ export default function ReturnsPage() {
     try {
       await salesReturnAPI.create(data);
       resetForm();
-      setSuccess("Sales return successfully created.");
+      setSuccess("Sales return created successfully.");
       await loadData();
     } catch (err) {
       setError(
-        err instanceof Error
-          ? err.message
-          : "Unable to create sales return."
+        err instanceof Error ? err.message : "Unable to create sales return."
       );
     } finally {
       setSaving(false);
     }
   }
 
-  function openRefundForm(record: SalesReturn) {
-    setError("");
-    setSuccess("");
-    setSelectedReturn(record);
-    setRefundMethod("Cash");
-    setRefundReference("");
-    setRefundedAt(getLocalDateTime());
-    setShowRefundForm(true);
-  }
-
   async function handleProcessRefund() {
+    if (!selectedReturn) return;
+
     setError("");
     setSuccess("");
 
-    if (!selectedReturn?.adjustment) {
-      setError("Return adjustment details could not be found.");
-      return;
-    }
+    const refundAmount = Number(
+      selectedReturn.return_amount ?? 0
+    );
 
-    if (!refundedAt) {
-      setError("Please select the actual refund date and time.");
+    if (refundAmount <= 0) {
+      setError("This return does not have a valid refund amount.");
       return;
     }
 
@@ -403,63 +357,87 @@ export default function ReturnsPage() {
       refundMethod === "E-Wallet" &&
       !refundReference.trim()
     ) {
-      setError("An E-Wallet transaction reference is required.");
+      setError("Enter the E-Wallet transaction reference.");
       return;
     }
 
-    const refundData: SalesReturnRefund = {
-      refund_method: refundMethod,
-      refund_reference: refundReference.trim() || null,
-      refunded_at: new Date(refundedAt).toISOString(),
-    };
-
-    setProcessingRefund(true);
+    setSaving(true);
 
     try {
-      await salesReturnAPI.processRefund(
+      const response = await salesReturnAPI.processRefund(
         selectedReturn.return_id,
-        refundData
+        {
+          refund_method: refundMethod,
+          refund_reference:
+            refundMethod === "E-Wallet"
+              ? refundReference.trim()
+              : null,
+          refunded_at: new Date().toISOString(),
+        }
       );
 
-      closeRefundForm();
-      setSuccess("Refund successfully recorded.");
+      setSuccess(response.message);
+      setSelectedReturn(null);
+      setRefundReference("");
       await loadData();
     } catch (err) {
       setError(
-        err instanceof Error
-          ? err.message
-          : "Unable to process refund."
+        err instanceof Error ? err.message : "Unable to process refund."
       );
     } finally {
-      setProcessingRefund(false);
+      setSaving(false);
     }
   }
 
+  function openDetails(record: SalesReturn) {
+    setError("");
+    setSuccess("");
+    setRefundMethod("Cash");
+    setRefundReference("");
+    setSelectedReturn(record);
+  }
+
+  const selectedOrder = selectedReturn
+    ? orderForReturn(selectedReturn)
+    : undefined;
+
+  const selectedReturnDetail = selectedReturn
+    ? detailForReturn(selectedReturn)
+    : undefined;
+
+  const selectedCustomer = selectedOrder
+    ? customerMap.get(selectedOrder.customer_id)
+    : undefined;
+
+  const selectedItem = selectedReturnDetail
+    ? itemMap.get(selectedReturnDetail.IM_ID)
+    : undefined;
+
+  const selectedAdjustment = selectedReturn?.adjustment ?? null;
+
   return (
     <main className="min-h-screen bg-gray-50 p-6 text-gray-900 md:p-10">
-      <div className="mx-auto max-w-7xl space-y-8">
-        <header>
-          <div className="mt-2 flex flex-col justify-between gap-4 sm:flex-row sm:items-center">
-            <div>
-              <h1 className="text-xl font-semibold">Sales Returns</h1>
-              <p className="mt-1 text-sm text-gray-500">
-                Manage customer returns, inspections, adjustments, and refunds.
-              </p>
-            </div>
-
-            <button
-              type="button"
-              onClick={() => {
-                setError("");
-                setSuccess("");
-                setShowForm(true);
-              }}
-              disabled={availableDetails.length === 0}
-              className="rounded-lg bg-gray-900 px-5 py-3 text-sm font-medium text-white hover:bg-gray-700 disabled:cursor-not-allowed disabled:opacity-50"
-            >
-              + Create Sales Return
-            </button>
+      <div className="mx-auto max-w-7xl space-y-6">
+        <header className="flex flex-col justify-between gap-4 sm:flex-row sm:items-center">
+          <div>
+            <h1 className="text-2xl font-semibold">Sales Returns</h1>
+            <p className="mt-1 text-sm text-gray-500">
+              Manage returned items, inspection status, and customer refunds.
+            </p>
           </div>
+
+          <button
+            type="button"
+            onClick={() => {
+              setError("");
+              setSuccess("");
+              setShowForm(true);
+            }}
+            disabled={availableDetails.length === 0}
+            className="rounded-lg bg-[#3F7657] px-5 py-3 text-sm font-medium text-white hover:bg-[#315F46] disabled:cursor-not-allowed disabled:opacity-50"
+          >
+            + Create Sales Return
+          </button>
         </header>
 
         {error && (
@@ -474,38 +452,29 @@ export default function ReturnsPage() {
         {success && (
           <div
             role="status"
-            className="rounded-lg border border-green-200 bg-green-50 p-4 text-sm text-green-700"
+            className="rounded-lg border border-green-200 bg-green-50 p-4 text-sm text-green-800"
           >
             {success}
           </div>
         )}
 
-        <section className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
-          <div className="rounded-xl border border-gray-200 bg-gray-100 p-5">
+        <section className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
+          <div className="rounded-xl border border-gray-200 bg-white p-5">
             <p className="text-sm text-gray-500">Total Returns</p>
-            <p className="mt-2 text-2xl font-semibold">
-              {returns.length}
-            </p>
+            <p className="mt-2 text-2xl font-semibold">{returns.length}</p>
           </div>
 
-          <div className="rounded-xl border border-gray-200 bg-gray-100 p-5">
+          <div className="rounded-xl border border-gray-200 bg-white p-5">
             <p className="text-sm text-gray-500">Total Returned Amount</p>
             <p className="mt-2 text-2xl font-semibold">
               {money(totalReturnedAmount)}
             </p>
           </div>
 
-          <div className="rounded-xl border border-gray-200 bg-gray-100 p-5">
+          <div className="rounded-xl border border-gray-200 bg-white p-5">
             <p className="text-sm text-gray-500">Total Returned Items</p>
             <p className="mt-2 text-2xl font-semibold">
               {totalReturnedItems}
-            </p>
-          </div>
-
-          <div className="rounded-xl border border-gray-200 bg-gray-100 p-5">
-            <p className="text-sm text-gray-500">Pending Refunds</p>
-            <p className="mt-2 text-2xl font-semibold">
-              {pendingRefunds}
             </p>
           </div>
         </section>
@@ -515,153 +484,129 @@ export default function ReturnsPage() {
             <div>
               <h2 className="font-semibold">Sales Return History</h2>
               <p className="mt-1 text-sm text-gray-500">
-                View return requests, Inventory inspections, adjustments, and refunds.
+                Select a return to view its details and processing status.
               </p>
             </div>
 
             <input
               type="search"
               value={search}
-              onChange={(e) => setSearch(e.target.value)}
+              onChange={(event) => setSearch(event.target.value)}
               placeholder="Search return, order, item, or customer..."
-              className="w-full rounded-lg border border-gray-300 px-4 py-2 text-sm outline-none focus:border-gray-900 sm:max-w-sm"
+              className="w-full rounded-lg border border-gray-300 px-4 py-2 text-sm outline-none focus:border-[#3F7657] sm:max-w-sm"
             />
           </div>
 
           <div className="overflow-x-auto">
-            <table className="w-full min-w-[1100px] text-left text-sm">
+            <table className="w-full text-left text-sm">
               <thead className="bg-gray-50 text-gray-500">
                 <tr>
-                  <th className="px-5 py-4 font-medium">Return No.</th>
-                  <th className="px-5 py-4 font-medium">Order No.</th>
-                  <th className="px-5 py-4 font-medium">Customer</th>
-                  <th className="px-5 py-4 font-medium">Returned Item</th>
-                  <th className="px-5 py-4 font-medium">Return Date</th>
-                  <th className="px-5 py-4 font-medium">Quantity</th>
-                  <th className="px-5 py-4 font-medium">Return Amount</th>
-                  <th className="px-5 py-4 font-medium">Status</th>
-                  <th className="px-5 py-4 text-center font-medium">Actions</th>
+                  <th className="whitespace-nowrap px-5 py-4 font-medium">
+                    Return No.
+                  </th>
+                  <th className="whitespace-nowrap px-5 py-4 font-medium">
+                    Order No.
+                  </th>
+                  <th className="whitespace-nowrap px-5 py-4 font-medium">
+                    Customer
+                  </th>
+                  <th className="whitespace-nowrap px-5 py-4 font-medium">
+                    Returned Item
+                  </th>
+                  <th className="whitespace-nowrap px-5 py-4 font-medium">
+                    Return Date
+                  </th>
+                  <th className="whitespace-nowrap px-5 py-4 font-medium">
+                    Quantity
+                  </th>
+                  <th className="whitespace-nowrap px-5 py-4 font-medium">
+                    Return Amount
+                  </th>
+                  <th className="whitespace-nowrap px-5 py-4 font-medium">
+                    Status
+                  </th>
+                  <th className="px-5 py-4 font-medium">Action</th>
                 </tr>
               </thead>
 
               <tbody className="divide-y divide-gray-100">
                 {loading ? (
                   <tr>
-                    <td colSpan={9} className="px-5 py-10 text-center text-gray-500">
+                    <td
+                      colSpan={9}
+                      className="px-5 py-10 text-center text-gray-500"
+                    >
                       Loading sales returns...
                     </td>
                   </tr>
                 ) : filteredReturns.length === 0 ? (
                   <tr>
-                    <td colSpan={9} className="px-5 py-10 text-center text-gray-500">
+                    <td
+                      colSpan={9}
+                      className="px-5 py-10 text-center text-gray-500"
+                    >
                       No sales returns found.
                     </td>
                   </tr>
                 ) : (
                   filteredReturns.map((record) => {
-                    const relatedOrder = orders.find((order) =>
-                      order.details.some(
-                        (detail) =>
-                          detail.order_detail_id === record.Order_Detail_ID
-                      )
-                    );
-
-                    const relatedDetail = relatedOrder?.details.find(
-                      (detail) =>
-                        detail.order_detail_id === record.Order_Detail_ID
-                    );
-
-                    const customer = relatedOrder
-                      ? customerMap.get(relatedOrder.customer_id)
+                    const order = orderForReturn(record);
+                    const detail = detailForReturn(record);
+                    const customer = order
+                      ? customerMap.get(order.customer_id)
                       : undefined;
-
-                    const item = relatedDetail
-                      ? itemMap.get(relatedDetail.IM_ID)
+                    const item = detail
+                      ? itemMap.get(detail.IM_ID)
                       : undefined;
-
-                    const adjustment = record.adjustment;
 
                     return (
-                      <tr key={record.return_id} className="align-top hover:bg-gray-50">
-                        <td className="px-5 py-4 font-medium">
+                      <tr
+                        key={record.return_id}
+                        className="hover:bg-gray-50"
+                      >
+                        <td className="whitespace-nowrap px-5 py-4 font-medium">
                           RET-{String(record.return_id).padStart(4, "0")}
                         </td>
-
-                        <td className="px-5 py-4">
-                          {relatedOrder
-                            ? `SO-${String(relatedOrder.order_id).padStart(4, "0")}`
+                        <td className="whitespace-nowrap px-5 py-4">
+                          {order
+                            ? `SO-${String(order.order_id).padStart(4, "0")}`
                             : "—"}
                         </td>
-
-                        <td className="px-5 py-4">
+                        <td className="whitespace-nowrap px-5 py-4">
                           {customer?.name ?? "Unknown customer"}
                         </td>
-
                         <td className="px-5 py-4">
-                          {item?.Item_Name ?? `Item #${relatedDetail?.IM_ID ?? "—"}`}
+                          {item?.Item_Name ?? `Item #${detail?.IM_ID ?? "—"}`}
                           {item?.SKU && (
                             <p className="mt-1 text-xs text-gray-500">
                               {item.SKU}
                             </p>
                           )}
                         </td>
-
-                        <td className="px-5 py-4">
+                        <td className="whitespace-nowrap px-5 py-4">
                           {formatReturnDate(record.return_date)}
                         </td>
-
-                        <td className="px-5 py-4">
-                          {record.quantity}
-                          {adjustment && (
-                            <p className="mt-1 text-xs text-gray-500">
-                              Accepted: {adjustment.accepted_quantity}
-                            </p>
-                          )}
-                        </td>
-
-                        <td className="px-5 py-4 font-medium">
+                        <td className="px-5 py-4">{record.quantity}</td>
+                        <td className="whitespace-nowrap px-5 py-4 font-medium">
                           {money(record.return_amount ?? 0)}
-                          {adjustment && (
-                            <p className="mt-1 text-xs text-gray-500">
-                              Adjusted: {money(adjustment.adjusted_amount)}
-                            </p>
-                          )}
                         </td>
-
-                        <td className="px-5 py-4">
+                        <td className="whitespace-nowrap px-5 py-4">
                           <span
-                            className={`inline-flex rounded-full px-3 py-1 text-xs font-medium ${statusClass(record.status)}`}
+                            className={`rounded-full px-3 py-1 text-xs font-medium ${statusStyle(
+                              record.status
+                            )}`}
                           >
                             {record.status}
                           </span>
-
-                          {adjustment && (
-                            <p className="mt-2 text-xs text-gray-500">
-                              Refund: {adjustment.refund_status}
-                            </p>
-                          )}
                         </td>
-
-                        <td className="px-5 py-4">
-                          <div className="flex flex-col items-center gap-2">
-                            <button
-                              type="button"
-                              onClick={() => setSelectedReturn(record)}
-                              className="w-full rounded-md border border-gray-300 px-3 py-2 text-xs font-medium hover:bg-gray-100"
-                            >
-                              View Details
-                            </button>
-
-                            {adjustment?.refund_status === "Pending" && (
-                              <button
-                                type="button"
-                                onClick={() => openRefundForm(record)}
-                                className="w-full rounded-md bg-gray-900 px-3 py-2 text-xs font-medium text-white hover:bg-gray-700"
-                              >
-                                Process Refund
-                              </button>
-                            )}
-                          </div>
+                        <td className="whitespace-nowrap px-5 py-4">
+                          <button
+                            type="button"
+                            onClick={() => openDetails(record)}
+                            className="font-medium text-[#3F7657] hover:text-[#315F46]"
+                          >
+                            View Details
+                          </button>
                         </td>
                       </tr>
                     );
@@ -678,7 +623,7 @@ export default function ReturnsPage() {
           <div className="my-auto w-full max-w-lg rounded-xl bg-white p-6 shadow-xl">
             <div className="mb-6 flex items-start justify-between gap-4">
               <div>
-                <h2 className="text-xl font-bold">Create Sales Return</h2>
+                <h2 className="text-xl font-semibold">Create Sales Return</h2>
                 <p className="mt-1 text-sm text-gray-500">
                   Record an item returned by a customer.
                 </p>
@@ -688,7 +633,7 @@ export default function ReturnsPage() {
                 type="button"
                 onClick={resetForm}
                 disabled={saving}
-                className="text-gray-500 hover:text-gray-900"
+                className="text-xl text-gray-500 hover:text-gray-900"
                 aria-label="Close form"
               >
                 ×
@@ -700,18 +645,16 @@ export default function ReturnsPage() {
                 <label className="mb-2 block text-sm font-medium">
                   Sales Order Item
                 </label>
-
                 <select
                   value={orderDetailId}
-                  onChange={(e) => {
-                    setOrderDetailId(e.target.value);
+                  onChange={(event) => {
+                    setOrderDetailId(event.target.value);
                     setQuantity("1");
                     setReturnAmount("");
                   }}
-                  className="w-full rounded-lg border border-gray-300 px-4 py-3 text-sm outline-none focus:border-gray-900"
+                  className="w-full rounded-lg border border-gray-300 px-4 py-3 text-sm outline-none focus:border-[#3F7657]"
                 >
                   <option value="">Select order item</option>
-
                   {availableDetails.map((detail) => {
                     const item = itemMap.get(detail.IM_ID);
 
@@ -734,26 +677,30 @@ export default function ReturnsPage() {
               {selectedDetail && (
                 <div className="rounded-lg bg-gray-50 p-4">
                   <p className="text-sm text-gray-500">Selected Item</p>
-
                   <p className="mt-1 font-semibold">
                     {itemMap.get(selectedDetail.IM_ID)?.Item_Name ??
                       `Item #${selectedDetail.IM_ID}`}
                   </p>
-
                   <div className="mt-3 grid grid-cols-2 gap-3 text-sm">
                     <div>
                       <p className="text-gray-500">Ordered Quantity</p>
-                      <p className="font-medium">{selectedDetail.quantity}</p>
+                      <p className="font-medium">
+                        {selectedDetail.quantity}
+                      </p>
                     </div>
-
                     <div>
                       <p className="text-gray-500">Remaining Quantity</p>
-                      <p className="font-medium">{selectedDetail.remaining}</p>
+                      <p className="font-medium">
+                        {selectedDetail.remaining}
+                      </p>
                     </div>
                   </div>
-
                   <p className="mt-3 text-sm text-gray-500">
-                    Invoice: SI-{String(selectedInvoice?.invoice_id).padStart(4, "0")}
+                    Invoice: SI-
+                    {String(selectedInvoice?.invoice_id ?? "").padStart(
+                      4,
+                      "0"
+                    )}
                   </p>
                 </div>
               )}
@@ -762,14 +709,13 @@ export default function ReturnsPage() {
                 <label className="mb-2 block text-sm font-medium">
                   Return Quantity
                 </label>
-
                 <input
                   type="number"
                   min="1"
                   max={selectedDetail?.remaining ?? 1}
                   value={quantity}
-                  onChange={(e) => setQuantity(e.target.value)}
-                  className="w-full rounded-lg border border-gray-300 px-4 py-3 text-sm outline-none focus:border-gray-900"
+                  onChange={(event) => setQuantity(event.target.value)}
+                  className="w-full rounded-lg border border-gray-300 px-4 py-3 text-sm outline-none focus:border-[#3F7657]"
                 />
               </div>
 
@@ -777,12 +723,11 @@ export default function ReturnsPage() {
                 <label className="mb-2 block text-sm font-medium">
                   Return Date
                 </label>
-
                 <input
                   type="date"
                   value={returnDate}
-                  onChange={(e) => setReturnDate(e.target.value)}
-                  className="w-full rounded-lg border border-gray-300 px-4 py-3 text-sm outline-none focus:border-gray-900"
+                  onChange={(event) => setReturnDate(event.target.value)}
+                  className="w-full rounded-lg border border-gray-300 px-4 py-3 text-sm outline-none focus:border-[#3F7657]"
                 />
               </div>
 
@@ -790,13 +735,12 @@ export default function ReturnsPage() {
                 <label className="mb-2 block text-sm font-medium">
                   Reason for Return
                 </label>
-
                 <textarea
                   value={reason}
-                  onChange={(e) => setReason(e.target.value)}
+                  onChange={(event) => setReason(event.target.value)}
                   rows={3}
                   placeholder="Enter the reason for returning the item..."
-                  className="w-full rounded-lg border border-gray-300 px-4 py-3 text-sm outline-none focus:border-gray-900"
+                  className="w-full rounded-lg border border-gray-300 px-4 py-3 text-sm outline-none focus:border-[#3F7657]"
                 />
               </div>
 
@@ -804,20 +748,18 @@ export default function ReturnsPage() {
                 <label className="mb-2 block text-sm font-medium">
                   Return Amount (Optional)
                 </label>
-
                 <input
                   type="number"
-                  min="0"
+                  min="0.01"
                   step="0.01"
                   value={returnAmount}
-                  onChange={(e) => setReturnAmount(e.target.value)}
+                  onChange={(event) => setReturnAmount(event.target.value)}
                   placeholder="Leave blank for automatic calculation"
-                  className="w-full rounded-lg border border-gray-300 px-4 py-3 text-sm outline-none focus:border-gray-900"
+                  className="w-full rounded-lg border border-gray-300 px-4 py-3 text-sm outline-none focus:border-[#3F7657]"
                 />
-
                 <p className="mt-2 text-xs text-gray-500">
-                  Estimated amount: {money(calculatedAmount)}.
-                  Leave blank to let the backend calculate it.
+                  Estimated amount: {money(calculatedAmount)}. Leave blank to
+                  let the backend calculate it.
                 </p>
               </div>
 
@@ -830,12 +772,11 @@ export default function ReturnsPage() {
                 >
                   Cancel
                 </button>
-
                 <button
                   type="button"
                   onClick={() => void handleCreateReturn()}
                   disabled={saving || availableDetails.length === 0}
-                  className="rounded-lg bg-gray-900 px-5 py-3 text-sm font-medium text-white hover:bg-gray-700 disabled:opacity-50"
+                  className="rounded-lg bg-[#3F7657] px-5 py-3 text-sm font-medium text-white hover:bg-[#315F46] disabled:opacity-50"
                 >
                   {saving ? "Saving..." : "Create Return"}
                 </button>
@@ -845,23 +786,24 @@ export default function ReturnsPage() {
         </div>
       )}
 
-      {selectedReturn && !showRefundForm && (
+      {selectedReturn && (
         <div className="fixed inset-0 z-50 flex items-center justify-center overflow-y-auto bg-black/40 p-4">
           <div className="my-auto w-full max-w-2xl rounded-xl bg-white p-6 shadow-xl">
             <div className="mb-6 flex items-start justify-between gap-4">
               <div>
-                <h2 className="text-xl font-bold">
-                  Return Details — RET-{String(selectedReturn.return_id).padStart(4, "0")}
+                <h2 className="text-xl font-semibold">
+                  Return Details — RET-
+                  {String(selectedReturn.return_id).padStart(4, "0")}
                 </h2>
                 <p className="mt-1 text-sm text-gray-500">
-                  Return request, inspection, adjustment, and refund information.
+                  Review return information and process an eligible refund.
                 </p>
               </div>
-
               <button
                 type="button"
                 onClick={() => setSelectedReturn(null)}
-                className="text-gray-500 hover:text-gray-900"
+                disabled={saving}
+                className="text-xl text-gray-500 hover:text-gray-900"
                 aria-label="Close details"
               >
                 ×
@@ -869,305 +811,211 @@ export default function ReturnsPage() {
             </div>
 
             <div className="space-y-5">
-              <section className="rounded-lg border border-gray-200 p-4">
-                <h3 className="mb-3 font-semibold">Return Request</h3>
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <span className="text-sm text-gray-500">Current Status</span>
+                <span
+                  className={`rounded-full px-3 py-1 text-xs font-medium ${statusStyle(
+                    selectedReturn.status
+                  )}`}
+                >
+                  {selectedReturn.status}
+                </span>
+              </div>
 
-                <div className="grid grid-cols-2 gap-4 text-sm">
-                  <div>
-                    <p className="text-gray-500">Invoice No.</p>
-                    <p className="mt-1 font-medium">
-                      SI-{String(selectedReturn.invoice_id).padStart(4, "0")}
-                    </p>
-                  </div>
-
-                  <div>
-                    <p className="text-gray-500">Return Date</p>
-                    <p className="mt-1 font-medium">
-                      {formatReturnDate(selectedReturn.return_date)}
-                    </p>
-                  </div>
-
-                  <div>
-                    <p className="text-gray-500">Requested Quantity</p>
-                    <p className="mt-1 font-medium">{selectedReturn.quantity}</p>
-                  </div>
-
-                  <div>
-                    <p className="text-gray-500">Return Amount</p>
-                    <p className="mt-1 font-medium">
-                      {money(selectedReturn.return_amount ?? 0)}
-                    </p>
-                  </div>
-
-                  <div className="col-span-2">
-                    <p className="text-gray-500">Reason</p>
-                    <p className="mt-1 font-medium">
-                      {selectedReturn.reason || "No reason provided"}
-                    </p>
-                  </div>
-
-                  <div>
-                    <p className="text-gray-500">Return Status</p>
-                    <span className={`mt-1 inline-flex rounded-full px-3 py-1 text-xs font-medium ${statusClass(selectedReturn.status)}`}>
-                      {selectedReturn.status}
-                    </span>
-                  </div>
-                </div>
-              </section>
-
-              <section className="rounded-lg border border-gray-200 p-4">
-                <h3 className="mb-3 font-semibold">Inventory Inspection</h3>
-
-                {selectedReturn.adjustment ? (
-                  <div className="grid grid-cols-2 gap-4 text-sm">
-                    <div>
-                      <p className="text-gray-500">Accepted Quantity</p>
-                      <p className="mt-1 font-medium">
-                        {selectedReturn.adjustment.accepted_quantity}
-                      </p>
-                    </div>
-
-                    <div>
-                      <p className="text-gray-500">Item Condition</p>
-                      <p className="mt-1 font-medium">
-                        {selectedReturn.adjustment.item_condition}
-                      </p>
-                    </div>
-
-                    <div className="col-span-2">
-                      <p className="text-gray-500">Inspection Remarks</p>
-                      <p className="mt-1 font-medium">
-                        {selectedReturn.adjustment.inspection_remarks ||
-                          "No inspection remarks"}
-                      </p>
-                    </div>
-
-                    <div className="col-span-2">
-                      <p className="text-gray-500">Inspected At</p>
-                      <p className="mt-1 font-medium">
-                        {formatDateTime(selectedReturn.adjustment.processed_at)}
-                      </p>
-                    </div>
-                  </div>
-                ) : (
-                  <p className="text-sm text-gray-500">
-                    Waiting for Inventory inspection.
+              <div className="grid gap-4 rounded-lg border border-gray-200 p-4 sm:grid-cols-2">
+                <div>
+                  <p className="text-xs text-gray-500">Sales Order</p>
+                  <p className="mt-1 text-sm font-medium">
+                    {selectedOrder
+                      ? `SO-${String(selectedOrder.order_id).padStart(4, "0")}`
+                      : "—"}
                   </p>
-                )}
-              </section>
+                </div>
+                <div>
+                  <p className="text-xs text-gray-500">Invoice</p>
+                  <p className="mt-1 text-sm font-medium">
+                    SI-{String(selectedReturn.invoice_id).padStart(4, "0")}
+                  </p>
+                </div>
+                <div>
+                  <p className="text-xs text-gray-500">Customer</p>
+                  <p className="mt-1 text-sm font-medium">
+                    {selectedCustomer?.name ?? "Unknown customer"}
+                  </p>
+                </div>
+                <div>
+                  <p className="text-xs text-gray-500">Returned Item</p>
+                  <p className="mt-1 text-sm font-medium">
+                    {selectedItem?.Item_Name ?? "Unknown item"}
+                  </p>
+                </div>
+                <div>
+                  <p className="text-xs text-gray-500">Return Date</p>
+                  <p className="mt-1 text-sm font-medium">
+                    {formatReturnDate(selectedReturn.return_date)}
+                  </p>
+                </div>
+                <div>
+                  <p className="text-xs text-gray-500">Quantity</p>
+                  <p className="mt-1 text-sm font-medium">
+                    {selectedReturn.quantity}
+                  </p>
+                </div>
+                <div>
+                  <p className="text-xs text-gray-500">Return Amount</p>
+                  <p className="mt-1 text-sm font-medium">
+                    {money(selectedReturn.return_amount ?? 0)}
+                  </p>
+                </div>
+                <div>
+                  <p className="text-xs text-gray-500">Reason</p>
+                  <p className="mt-1 text-sm font-medium">
+                    {selectedReturn.reason || "Not specified"}
+                  </p>
+                </div>
+              </div>
 
-              <section className="rounded-lg border border-gray-200 p-4">
-                <h3 className="mb-3 font-semibold">Financial Adjustment</h3>
-
-                {selectedReturn.adjustment ? (
-                  <div className="grid grid-cols-2 gap-4 text-sm">
+              {selectedAdjustment && (
+                <div className="space-y-3 rounded-lg border border-gray-200 p-4">
+                  <h3 className="font-semibold">Financial Adjustment</h3>
+                  <div className="grid gap-3 text-sm sm:grid-cols-2">
                     <div>
                       <p className="text-gray-500">Adjusted Amount</p>
-                      <p className="mt-1 font-semibold">
-                        {money(selectedReturn.adjustment.adjusted_amount)}
+                      <p className="font-medium">
+                        {money(selectedAdjustment.adjusted_amount)}
                       </p>
                     </div>
-
-                    <div>
-                      <p className="text-gray-500">AR Reduction</p>
-                      <p className="mt-1 font-semibold">
-                        {money(selectedReturn.adjustment.ar_reduction_amount)}
-                      </p>
-                    </div>
-                  </div>
-                ) : (
-                  <p className="text-sm text-gray-500">
-                    Financial adjustment will appear after Inventory inspection.
-                  </p>
-                )}
-              </section>
-
-              <section className="rounded-lg border border-gray-200 p-4">
-                <h3 className="mb-3 font-semibold">Refund Details</h3>
-
-                {selectedReturn.adjustment ? (
-                  <div className="grid grid-cols-2 gap-4 text-sm">
                     <div>
                       <p className="text-gray-500">Refund Amount</p>
-                      <p className="mt-1 font-semibold">
-                        {money(selectedReturn.adjustment.refund_amount)}
+                      <p className="font-medium">
+                        {money(selectedAdjustment.refund_amount)}
                       </p>
                     </div>
-
+                    <div>
+                      <p className="text-gray-500">AR Reduction</p>
+                      <p className="font-medium">
+                        {money(selectedAdjustment.ar_reduction_amount)}
+                      </p>
+                    </div>
                     <div>
                       <p className="text-gray-500">Refund Status</p>
-                      <span className={`mt-1 inline-flex rounded-full px-3 py-1 text-xs font-medium ${statusClass(selectedReturn.adjustment.refund_status)}`}>
-                        {selectedReturn.adjustment.refund_status}
-                      </span>
-                    </div>
-
-                    <div>
-                      <p className="text-gray-500">Refund Method</p>
-                      <p className="mt-1 font-medium">
-                        {selectedReturn.adjustment.refund_method || "—"}
+                      <p className="font-medium">
+                        {selectedAdjustment.refund_status}
                       </p>
                     </div>
-
-                    <div>
-                      <p className="text-gray-500">Reference Number</p>
-                      <p className="mt-1 font-medium">
-                        {selectedReturn.adjustment.refund_reference || "—"}
-                      </p>
-                    </div>
-
-                    <div className="col-span-2">
-                      <p className="text-gray-500">Refund Date</p>
-                      <p className="mt-1 font-medium">
-                        {formatDateTime(selectedReturn.adjustment.refunded_at)}
-                      </p>
-                    </div>
+                    {selectedAdjustment.refund_method && (
+                      <div>
+                        <p className="text-gray-500">Refund Method</p>
+                        <p className="font-medium">
+                          {selectedAdjustment.refund_method}
+                        </p>
+                      </div>
+                    )}
+                    {selectedAdjustment.refund_reference && (
+                      <div>
+                        <p className="text-gray-500">Transaction Reference</p>
+                        <p className="break-all font-medium">
+                          {selectedAdjustment.refund_reference}
+                        </p>
+                      </div>
+                    )}
+                    {selectedAdjustment.refunded_at && (
+                      <div>
+                        <p className="text-gray-500">Refunded At</p>
+                        <p className="font-medium">
+                          {formatDateTime(selectedAdjustment.refunded_at)}
+                        </p>
+                      </div>
+                    )}
                   </div>
-                ) : (
-                  <p className="text-sm text-gray-500">
-                    Refund details will appear after inspection.
-                  </p>
-                )}
-              </section>
+                </div>
+              )}
 
-              <div className="flex justify-end gap-3 border-t border-gray-200 pt-5">
-                {selectedReturn.adjustment?.refund_status === "Pending" && (
+              {selectedReturn.status === "Accepted" && (
+                <div className="rounded-lg border border-gray-200 bg-gray-50 p-4 text-sm text-gray-600">
+                  Waiting for Inventory to complete the inspection. Refund
+                  processing will become available when the return status
+                  changes to Inspection Completed.
+                </div>
+              )}
+
+              {selectedReturn.status === "Inspection Completed" && (
+                <div className="space-y-4 rounded-lg border border-[#D1D5DB] p-4">
+                  <div>
+                    <h3 className="font-semibold">Process Customer Refund</h3>
+                    <p className="mt-1 text-sm text-gray-500">
+                      The backend will calculate the paid refund portion and
+                      the unpaid AR reduction when you submit.
+                    </p>
+                  </div>
+
+                  <div>
+                    <label className="mb-2 block text-sm font-medium">
+                      Refund Method
+                    </label>
+                    <select
+                      value={refundMethod}
+                      onChange={(event) =>
+                        setRefundMethod(
+                          event.target.value as SalesReturnRefundMethod
+                        )
+                      }
+                      className="w-full rounded-lg border border-gray-300 px-4 py-3 text-sm outline-none focus:border-[#3F7657]"
+                    >
+                      <option value="Cash">Cash</option>
+                      <option value="E-Wallet">E-Wallet</option>
+                    </select>
+                  </div>
+
+                  {refundMethod === "E-Wallet" && (
+                    <div>
+                      <label className="mb-2 block text-sm font-medium">
+                        E-Wallet Transaction Reference
+                      </label>
+                      <input
+                        type="text"
+                        value={refundReference}
+                        onChange={(event) =>
+                          setRefundReference(event.target.value)
+                        }
+                        placeholder="Enter transaction reference"
+                        className="w-full rounded-lg border border-gray-300 px-4 py-3 text-sm outline-none focus:border-[#3F7657]"
+                      />
+                    </div>
+                  )}
+
                   <button
                     type="button"
-                    onClick={() => openRefundForm(selectedReturn)}
-                    className="rounded-lg bg-gray-900 px-5 py-3 text-sm font-medium text-white hover:bg-gray-700"
+                    onClick={() => void handleProcessRefund()}
+                    disabled={saving}
+                    className="w-full rounded-lg bg-[#3F7657] px-5 py-3 text-sm font-medium text-white hover:bg-[#315F46] disabled:opacity-50"
                   >
-                    Process Refund
+                    {saving ? "Processing..." : "Confirm Refund and Complete"}
                   </button>
-                )}
+                </div>
+              )}
 
+              {selectedReturn.status === "Rejected" && (
+                <div className="rounded-lg border border-red-200 bg-red-50 p-4 text-sm text-red-700">
+                  This return was rejected during Inventory inspection. No
+                  refund can be processed.
+                </div>
+              )}
+
+              {selectedReturn.status === "Completed" && (
+                <div className="rounded-lg border border-green-200 bg-green-50 p-4 text-sm text-green-800">
+                  This return has been completed.
+                </div>
+              )}
+
+              <div className="flex justify-end border-t border-gray-200 pt-4">
                 <button
                   type="button"
                   onClick={() => setSelectedReturn(null)}
-                  className="rounded-lg border border-gray-300 px-5 py-3 text-sm font-medium hover:bg-gray-50"
+                  disabled={saving}
+                  className="rounded-lg border border-gray-300 px-5 py-2.5 text-sm font-medium hover:bg-gray-50"
                 >
                   Close
-                </button>
-              </div>
-            </div>
-          </div>
-        </div>
-      )}
-
-      {showRefundForm && selectedReturn?.adjustment && (
-        <div className="fixed inset-0 z-[60] flex items-center justify-center overflow-y-auto bg-black/40 p-4">
-          <div className="my-auto w-full max-w-lg rounded-xl bg-white p-6 shadow-xl">
-            <div className="mb-6 flex items-start justify-between gap-4">
-              <div>
-                <h2 className="text-xl font-bold">Process Customer Refund</h2>
-                <p className="mt-1 text-sm text-gray-500">
-                  RET-{String(selectedReturn.return_id).padStart(4, "0")}
-                </p>
-              </div>
-
-              <button
-                type="button"
-                onClick={closeRefundForm}
-                disabled={processingRefund}
-                className="text-gray-500 hover:text-gray-900"
-                aria-label="Close refund form"
-              >
-                ×
-              </button>
-            </div>
-
-            <div className="space-y-5">
-              <div className="rounded-lg bg-gray-50 p-4">
-                <p className="text-sm text-gray-500">Refund Amount</p>
-                <p className="mt-1 text-2xl font-semibold">
-                  {money(selectedReturn.adjustment.refund_amount)}
-                </p>
-                <p className="mt-1 text-xs text-gray-500">
-                  Record this only after the customer has actually received the refund.
-                </p>
-              </div>
-
-              <div>
-                <label className="mb-2 block text-sm font-medium">
-                  Refund Method
-                </label>
-
-                <select
-                  value={refundMethod}
-                  onChange={(e) =>
-                    setRefundMethod(
-                      e.target.value as SalesReturnRefundMethod
-                    )
-                  }
-                  className="w-full rounded-lg border border-gray-300 px-4 py-3 text-sm outline-none focus:border-gray-900"
-                >
-                  <option value="Cash">Cash</option>
-                  <option value="E-Wallet">E-Wallet</option>
-                </select>
-              </div>
-
-              <div>
-                <label className="mb-2 block text-sm font-medium">
-                  {refundMethod === "E-Wallet"
-                    ? "E-Wallet Transaction Reference"
-                    : "Reference Number (Optional)"}
-                </label>
-
-                <input
-                  type="text"
-                  value={refundReference}
-                  onChange={(e) => setRefundReference(e.target.value)}
-                  required={refundMethod === "E-Wallet"}
-                  maxLength={100}
-                  placeholder={
-                    refundMethod === "E-Wallet"
-                      ? "Enter transaction reference"
-                      : "Optional reference number"
-                  }
-                  className="w-full rounded-lg border border-gray-300 px-4 py-3 text-sm outline-none focus:border-gray-900"
-                />
-
-                {refundMethod === "E-Wallet" && (
-                  <p className="mt-2 text-xs text-gray-500">
-                    An E-Wallet transaction reference is required.
-                  </p>
-                )}
-              </div>
-
-              <div>
-                <label className="mb-2 block text-sm font-medium">
-                  Actual Refund Date and Time
-                </label>
-
-                <input
-                  type="datetime-local"
-                  value={refundedAt}
-                  onChange={(e) => setRefundedAt(e.target.value)}
-                  className="w-full rounded-lg border border-gray-300 px-4 py-3 text-sm outline-none focus:border-gray-900"
-                />
-              </div>
-
-              <div className="flex flex-col-reverse justify-end gap-3 border-t border-gray-200 pt-5 sm:flex-row">
-                <button
-                  type="button"
-                  onClick={closeRefundForm}
-                  disabled={processingRefund}
-                  className="rounded-lg border border-gray-300 px-5 py-3 text-sm font-medium hover:bg-gray-50"
-                >
-                  Cancel
-                </button>
-
-                <button
-                  type="button"
-                  onClick={() => void handleProcessRefund()}
-                  disabled={
-                    processingRefund ||
-                    !refundedAt ||
-                    (refundMethod === "E-Wallet" &&
-                      !refundReference.trim())
-                  }
-                  className="rounded-lg bg-gray-900 px-5 py-3 text-sm font-medium text-white hover:bg-gray-700 disabled:cursor-not-allowed disabled:opacity-50"
-                >
-                  {processingRefund ? "Processing..." : "Confirm Refund"}
                 </button>
               </div>
             </div>
