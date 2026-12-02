@@ -1,3 +1,4 @@
+
 from decimal import Decimal
 
 from fastapi import APIRouter, Depends, HTTPException, status
@@ -204,6 +205,12 @@ def create_return(
         if return_data.return_amount is not None:
             calculated_amount = return_data.return_amount
         else:
+            if detail.quantity <= 0:
+                raise HTTPException(
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    detail="Invalid sales order detail quantity.",
+                )
+
             calculated_amount = (
                 Decimal(str(detail.line_total))
                 / Decimal(detail.quantity)
@@ -278,6 +285,19 @@ def process_return_inspection(
                 detail="This return is not awaiting inspection.",
             )
 
+        existing_adjustment = db.scalar(
+            select(SalesReturnAdjustment.adjustment_id)
+            .where(
+                SalesReturnAdjustment.return_id == return_id
+            )
+        )
+
+        if existing_adjustment is not None:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="This return has already been inspected.",
+            )
+
         accepted_quantity = inspection_data.accepted_quantity
 
         if accepted_quantity > return_record.quantity:
@@ -334,16 +354,19 @@ def process_return_inspection(
                     ),
                 )
 
-            current_balance = Decimal(
-                str(ar_record.balance)
+            current_balance = max(
+                Decimal(str(ar_record.balance or 0)),
+                Decimal("0.00"),
             )
 
-            current_amount_due = Decimal(
-                str(ar_record.amount_due)
+            current_amount_due = max(
+                Decimal(str(ar_record.amount_due or 0)),
+                Decimal("0.00"),
             )
 
-            current_amount_paid = Decimal(
-                str(ar_record.amount_paid)
+            current_amount_paid = max(
+                Decimal(str(ar_record.amount_paid or 0)),
+                Decimal("0.00"),
             )
 
             ar_reduction = min(
@@ -353,7 +376,7 @@ def process_return_inspection(
 
             refund_amount = (
                 adjusted_amount - ar_reduction
-            )
+            ).quantize(Decimal("0.01"))
 
             if refund_amount > 0:
                 refund_status = "Pending"
@@ -364,7 +387,7 @@ def process_return_inspection(
             )
 
             ar_record.balance = max(
-                ar_record.amount_due - current_amount_paid,
+                current_balance - ar_reduction,
                 Decimal("0.00"),
             )
 
@@ -439,20 +462,6 @@ def process_return_refund(
     db: Session = Depends(get_db),
 ):
     try:
-        adjustment = db.scalar(
-            select(SalesReturnAdjustment)
-            .where(
-                SalesReturnAdjustment.return_id == return_id
-            )
-            .with_for_update()
-        )
-
-        if adjustment is None:
-            raise HTTPException(
-                status_code=status.HTTP_404_NOT_FOUND,
-                detail="Sales return adjustment not found.",
-            )
-
         return_record = db.scalar(
             select(SalesReturn)
             .where(
@@ -465,6 +474,20 @@ def process_return_refund(
             raise HTTPException(
                 status_code=status.HTTP_404_NOT_FOUND,
                 detail="Sales return not found.",
+            )
+
+        adjustment = db.scalar(
+            select(SalesReturnAdjustment)
+            .where(
+                SalesReturnAdjustment.return_id == return_id
+            )
+            .with_for_update()
+        )
+
+        if adjustment is None:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail="Sales return adjustment not found.",
             )
 
         if adjustment.refund_status != "Pending":
@@ -530,7 +553,7 @@ def process_return_refund(
         db.refresh(return_record)
 
         return {
-            "message": "Refund successfully recorded.",
+            "message": "Refund successfully recorded and return completed.",
             "return_id": return_record.return_id,
             "status": return_record.status,
             "adjustment_id": adjustment.adjustment_id,

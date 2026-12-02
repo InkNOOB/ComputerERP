@@ -21,7 +21,6 @@ from app.models.accounts_receivable import AccountsReceivable
 from app.models.payment_collection import PaymentCollection
 from app.models.sales_return import SalesReturn
 from app.models.sales_return_adjustment import SalesReturnAdjustment
-from app.models.finance_payment_sync import FinancePaymentSync
 from app.models.stock import Stock
 
 # Authentication models
