@@ -61,8 +61,6 @@ type Payroll = {
   pay_period: string;
 };
 
-type PayrollPeriodFilter = "week" | "month" | "year";
-
 export default function Dashboard() {
   const [employees, setEmployees] = useState<Employee[]>([]);
   const [positions, setPositions] = useState<Position[]>([]);
@@ -80,9 +78,27 @@ export default function Dashboard() {
   const [currentDate, setCurrentDate] = useState("");
   const [today, setToday] = useState("");
 
-  // Payroll Summary filter
-  const [payrollPeriodFilter, setPayrollPeriodFilter] =
-    useState<PayrollPeriodFilter>("month");
+  // =========================
+  // PAYROLL SUMMARY
+  // =========================
+
+  const [showPayrollCalendar, setShowPayrollCalendar] =
+    useState(false);
+
+  const [payrollStartDate, setPayrollStartDate] = useState("");
+  const [payrollEndDate, setPayrollEndDate] = useState("");
+
+  const [appliedPayrollStartDate, setAppliedPayrollStartDate] =
+    useState("");
+
+  const [appliedPayrollEndDate, setAppliedPayrollEndDate] =
+    useState("");
+
+  const [selectingEndDate, setSelectingEndDate] =
+    useState(false);
+
+  const [calendarMonth, setCalendarMonth] =
+    useState("");
 
   useEffect(() => {
     // =========================
@@ -129,10 +145,6 @@ export default function Dashboard() {
       if (showLoading) {
         setLoading(true);
       }
-
-      // =========================
-      // FETCH ALL API DATA
-      // =========================
 
       const results = await Promise.allSettled([
         fetch(`${API}/employees/`, {
@@ -303,7 +315,98 @@ export default function Dashboard() {
             data
           );
 
-          setPayroll(Array.isArray(data) ? data : []);
+          const payrollData = Array.isArray(data)
+            ? data
+            : [];
+
+          setPayroll(payrollData);
+
+          // Set initial range from latest payroll period
+          if (payrollData.length > 0) {
+            const sortedPayroll = [...payrollData].sort(
+              (a, b) => {
+                const endA =
+                  getPayPeriodEndDate(
+                    a.pay_period
+                  );
+
+                const endB =
+                  getPayPeriodEndDate(
+                    b.pay_period
+                  );
+
+                if (endB !== endA) {
+                  return endB - endA;
+                }
+
+                return (
+                  b.payroll_id -
+                  a.payroll_id
+                );
+              }
+            );
+
+            const latestPeriod =
+              sortedPayroll[0]?.pay_period;
+
+            if (latestPeriod) {
+              const start =
+                getPayPeriodStartDate(
+                  latestPeriod
+                );
+
+              const end =
+                getPayPeriodEndDate(
+                  latestPeriod
+                );
+
+              if (start && end) {
+                const latestStartDate =
+                  new Date(start);
+
+                const latestEndDate =
+                  new Date(end);
+
+                // Default to the actual
+                // latest payroll period.
+                const startDate =
+                  formatDateForInput(
+                    latestStartDate
+                  );
+
+                const endDate =
+                  formatDateForInput(
+                    latestEndDate
+                  );
+
+                setPayrollStartDate(
+                  (current) =>
+                    current || startDate
+                );
+
+                setPayrollEndDate(
+                  (current) =>
+                    current || endDate
+                );
+
+                setAppliedPayrollStartDate(
+                  (current) =>
+                    current || startDate
+                );
+
+                setAppliedPayrollEndDate(
+                  (current) =>
+                    current || endDate
+                );
+
+                setCalendarMonth(
+                  `${latestStartDate.getFullYear()}-${String(
+                    latestStartDate.getMonth() + 1
+                  ).padStart(2, "0")}`
+                );
+              }
+            }
+          }
         } else {
           console.error(
             "Payroll API error:",
@@ -316,9 +419,11 @@ export default function Dashboard() {
           results[6].reason
         );
       }
-
     } catch (error) {
-      console.error("Error loading dashboard:", error);
+      console.error(
+        "Error loading dashboard:",
+        error
+      );
     } finally {
       setIsFetching(false);
 
@@ -329,115 +434,12 @@ export default function Dashboard() {
   };
 
   // =========================
-  // POSITION NAME
+  // PAY PERIOD DATE HELPERS
   // =========================
 
-  const getPositionName = (positionId?: number) => {
-    if (!positionId) return "No Position";
-
-    const position = positions.find(
-      (item) => item.position_id === positionId
-    );
-
-    return position?.position_name || `Position ${positionId}`;
-  };
-
-  // =========================
-  // EMPLOYEE SUMMARY
-  // =========================
-
-  const totalEmployees = employees.filter(
-    (employee) =>
-      employee.employment_status?.toLowerCase() !== "archived"
-  ).length;
-
-  const activeEmployees = employees.filter(
-    (employee) =>
-      employee.employment_status?.toLowerCase() === "active"
-  ).length;
-
-  // =========================
-  // APPLICANTS
-  // =========================
-
-  const pendingApplicants = recruitments.filter(
-    (item) =>
-      item.recruitment_status?.toLowerCase() !== "hired"
-  ).length;
-
-  // =========================
-  // TODAY'S ATTENDANCE
-  // =========================
-
-  const todayAttendance = attendance.filter((item) => {
-    const attendanceDate = String(item.date).substring(0, 10);
-
-    return attendanceDate === today;
-  });
-
-  const presentToday = todayAttendance.filter(
-    (item) => item.status?.toLowerCase() === "present"
-  ).length;
-
-  const lateToday = todayAttendance.filter(
-    (item) => item.status?.toLowerCase() === "late"
-  ).length;
-
-  const absentToday = todayAttendance.filter(
-    (item) => item.status?.toLowerCase() === "absent"
-  ).length;
-
-  const leaveToday = todayAttendance.filter(
-    (item) => item.status?.toLowerCase() === "leave"
-  ).length;
-
-  // =========================
-  // PENDING LEAVE
-  // =========================
-
-  const pendingLeave = leaves.filter(
-    (item) => item.status?.toLowerCase() === "pending"
-  ).length;
-
-  // =========================
-  // RECENT EMPLOYEES
-  // =========================
-
-  /*
-   * Archived employees are hidden.
-   *
-   * Employees are sorted by hire_date so the
-   * newest recruited employee appears first.
-   *
-   * If two employees have the same hire date,
-   * employee_id is used as the fallback.
-   */
-  const recentEmployees = [...employees]
-    .filter(
-      (employee) =>
-        employee.employment_status?.toLowerCase() !== "archived"
-    )
-    .sort((a, b) => {
-      const dateA = a.hire_date
-        ? new Date(a.hire_date).getTime()
-        : 0;
-
-      const dateB = b.hire_date
-        ? new Date(b.hire_date).getTime()
-        : 0;
-
-      if (dateB !== dateA) {
-        return dateB - dateA;
-      }
-
-      return b.employee_id - a.employee_id;
-    });
-
-  // =========================
-  // PAYROLL
-  // =========================
-
-  const getPayPeriodEndDate = (payPeriod: string) => {
+  const getPayPeriodEndDate = (
+    payPeriod: string
+  ) => {
     if (!payPeriod) return 0;
 
     const match = payPeriod.match(
@@ -463,7 +465,9 @@ export default function Dashboard() {
     ).getTime();
   };
 
-  const getPayPeriodStartDate = (payPeriod: string) => {
+  const getPayPeriodStartDate = (
+    payPeriod: string
+  ) => {
     if (!payPeriod) return 0;
 
     const match = payPeriod.match(
@@ -489,216 +493,599 @@ export default function Dashboard() {
     ).getTime();
   };
 
-  const latestPayroll = [...payroll].sort((a, b) => {
-    const dateDifference =
-      getPayPeriodEndDate(b.pay_period) -
-      getPayPeriodEndDate(a.pay_period);
+  const formatDateForInput = (
+    date: Date
+  ) => {
+    const year = date.getFullYear();
 
-    if (dateDifference !== 0) {
-      return dateDifference;
+    const month = String(
+      date.getMonth() + 1
+    ).padStart(2, "0");
+
+    const day = String(
+      date.getDate()
+    ).padStart(2, "0");
+
+    return `${year}-${month}-${day}`;
+  };
+
+  const formatDateForDisplay = (
+    dateString: string
+  ) => {
+    if (!dateString) return "";
+
+    const [year, month, day] =
+      dateString.split("-").map(Number);
+
+    if (!year || !month || !day) {
+      return dateString;
     }
 
-    return b.payroll_id - a.payroll_id;
-  });
+    return new Date(
+      year,
+      month - 1,
+      day
+    ).toLocaleDateString("en-PH", {
+      month: "long",
+      day: "numeric",
+      year: "numeric",
+    });
+  };
 
-  const latestPayPeriod =
-    latestPayroll.length > 0
-      ? latestPayroll[0].pay_period
-      : "";
+  // =========================
+  // CALENDAR HELPERS
+  // =========================
 
-  const latestPeriodPayroll = payroll.filter(
-    (item) =>
-      item.pay_period === latestPayPeriod
-  );
+  const getCalendarDate = () => {
+    if (!calendarMonth) {
+      return new Date();
+    }
 
-  const latestPeriodEnd =
-    latestPayPeriod
-      ? getPayPeriodEndDate(latestPayPeriod)
-      : 0;
+    const [year, month] =
+      calendarMonth.split("-").map(Number);
 
-  const latestPeriodStart =
-    latestPayPeriod
-      ? getPayPeriodStartDate(latestPayPeriod)
-      : 0;
+    return new Date(
+      year,
+      month - 1,
+      1
+    );
+  };
 
-  const filteredPayroll = payroll.filter((item) => {
-    const startDate = getPayPeriodStartDate(
-      item.pay_period
+  const getCalendarDays = () => {
+    const date = getCalendarDate();
+
+    const year = date.getFullYear();
+    const month = date.getMonth();
+
+    const firstDay =
+      new Date(
+        year,
+        month,
+        1
+      ).getDay();
+
+    const daysInMonth =
+      new Date(
+        year,
+        month + 1,
+        0
+      ).getDate();
+
+    const days: (string | null)[] = [];
+
+    for (
+      let i = 0;
+      i < firstDay;
+      i++
+    ) {
+      days.push(null);
+    }
+
+    for (
+      let day = 1;
+      day <= daysInMonth;
+      day++
+    ) {
+      days.push(
+        formatDateForInput(
+          new Date(
+            year,
+            month,
+            day
+          )
+        )
+      );
+    }
+
+    return days;
+  };
+
+  const changeCalendarMonth = (
+    amount: number
+  ) => {
+    const date =
+      getCalendarDate();
+
+    date.setMonth(
+      date.getMonth() + amount
     );
 
-    const endDate = getPayPeriodEndDate(
-      item.pay_period
+    setCalendarMonth(
+      `${date.getFullYear()}-${String(
+        date.getMonth() + 1
+      ).padStart(2, "0")}`
+    );
+  };
+
+  const openPayrollCalendar = () => {
+    if (payrollStartDate) {
+      setCalendarMonth(
+        payrollStartDate.substring(
+          0,
+          7
+        )
+      );
+    } else {
+      const now = new Date();
+
+      setCalendarMonth(
+        `${now.getFullYear()}-${String(
+          now.getMonth() + 1
+        ).padStart(2, "0")}`
+      );
+    }
+
+    setSelectingEndDate(false);
+    setShowPayrollCalendar(true);
+  };
+
+  // =========================
+  // MANUAL DATE SELECTION
+  // =========================
+
+  const handlePayrollDateClick = (
+    date: string
+  ) => {
+    // First click = start date
+    if (!selectingEndDate) {
+      setPayrollStartDate(date);
+      setPayrollEndDate("");
+      setSelectingEndDate(true);
+      return;
+    }
+
+    // If the second date is earlier,
+    // make it the new start date.
+    if (date < payrollStartDate) {
+      setPayrollStartDate(date);
+      setPayrollEndDate("");
+      return;
+    }
+
+    // Second click = end date
+    setPayrollEndDate(date);
+    setSelectingEndDate(false);
+  };
+
+  const applyPayrollCalendar = () => {
+    if (
+      !payrollStartDate ||
+      !payrollEndDate
+    ) {
+      alert(
+        "Please select a start date and end date."
+      );
+      return;
+    }
+
+    if (
+      payrollStartDate >
+      payrollEndDate
+    ) {
+      alert(
+        "The end date cannot be before the start date."
+      );
+      return;
+    }
+
+    setAppliedPayrollStartDate(
+      payrollStartDate
     );
 
-    if (!startDate || !endDate || !latestPeriodEnd) {
-      return false;
-    }
+    setAppliedPayrollEndDate(
+      payrollEndDate
+    );
 
-    // =========================
-    // WEEK
-    // =========================
+    setShowPayrollCalendar(false);
+    setSelectingEndDate(false);
+  };
 
-    if (payrollPeriodFilter === "week") {
-      const latestDate = new Date(
-        latestPeriodEnd
-      );
+  const cancelPayrollCalendar = () => {
+    setShowPayrollCalendar(false);
+    setSelectingEndDate(false);
+  };
 
-      const day = latestDate.getDay();
+  const getCalendarTitle = () => {
+    const date =
+      getCalendarDate();
 
-      const weekStart = new Date(
-        latestDate
-      );
-
-      weekStart.setDate(
-        latestDate.getDate() -
-          (day === 0 ? 6 : day - 1)
-      );
-
-      weekStart.setHours(0, 0, 0, 0);
-
-      const weekEnd = new Date(
-        weekStart
-      );
-
-      weekEnd.setDate(
-        weekStart.getDate() + 6
-      );
-
-      weekEnd.setHours(
-        23,
-        59,
-        59,
-        999
-      );
-
-      return (
-        endDate >= weekStart.getTime() &&
-        startDate <= weekEnd.getTime()
-      );
-    }
-
-    // =========================
-    // MONTH
-    // =========================
-
-    if (payrollPeriodFilter === "month") {
-      const latestDate = new Date(
-        latestPeriodEnd
-      );
-
-      const latestYear =
-        latestDate.getFullYear();
-
-      const latestMonth =
-        latestDate.getMonth();
-
-      const monthStart = new Date(
-        latestYear,
-        latestMonth,
-        1
-      ).getTime();
-
-      const monthEnd = new Date(
-        latestYear,
-        latestMonth + 1,
-        0,
-        23,
-        59,
-        59,
-        999
-      ).getTime();
-
-      return (
-        endDate >= monthStart &&
-        startDate <= monthEnd
-      );
-    }
-
-    // =========================
-    // YEAR
-    // =========================
-
-    if (payrollPeriodFilter === "year") {
-      const latestDate = new Date(
-        latestPeriodEnd
-      );
-
-      const latestYear =
-        latestDate.getFullYear();
-
-      const yearStart = new Date(
-        latestYear,
-        0,
-        1
-      ).getTime();
-
-      const yearEnd = new Date(
-        latestYear,
-        11,
-        31,
-        23,
-        59,
-        59,
-        999
-      ).getTime();
-
-      return (
-        endDate >= yearStart &&
-        startDate <= yearEnd
-      );
-    }
-
-    return false;
-  });
-
-  const displayedPayroll =
-    filteredPayroll.length > 0
-      ? filteredPayroll
-      : payrollPeriodFilter === "month"
-      ? latestPeriodPayroll
-      : [];
-
-  const totalPayroll = displayedPayroll.reduce(
-    (total, item) =>
-      total +
-      Number(item.net_salary || 0),
-    0
-  );
-
-  const recentPayroll = [...displayedPayroll]
-    .sort((a, b) => {
-      const dateDifference =
-        getPayPeriodEndDate(b.pay_period) -
-        getPayPeriodEndDate(a.pay_period);
-
-      if (dateDifference !== 0) {
-        return dateDifference;
+    return date.toLocaleDateString(
+      "en-US",
+      {
+        month: "long",
+        year: "numeric",
       }
+    );
+  };
 
-      return b.payroll_id - a.payroll_id;
-    })
-    .slice(0, 4);
+  const getPayrollCalendarSelectionText = () => {
+    if (
+      payrollStartDate &&
+      payrollEndDate
+    ) {
+      return `${formatDateForDisplay(
+        payrollStartDate
+      )} - ${formatDateForDisplay(
+        payrollEndDate
+      )}`;
+    }
+
+    if (payrollStartDate) {
+      return `${formatDateForDisplay(
+        payrollStartDate
+      )} - Select end date`;
+    }
+
+    return "Select a start date and end date";
+  };
+
+  // =========================
+  // PAYROLL PERIOD TYPE
+  // =========================
+
+  const getPayrollPeriodType = (
+    startDate: string,
+    endDate: string
+  ) => {
+    if (
+      !startDate ||
+      !endDate
+    ) {
+      return "Select a payroll period";
+    }
+
+    const start =
+      new Date(
+        `${startDate}T00:00:00`
+      );
+
+    const end =
+      new Date(
+        `${endDate}T00:00:00`
+      );
+
+    const sameYear =
+      start.getFullYear() ===
+      end.getFullYear();
+
+    const sameMonth =
+      sameYear &&
+      start.getMonth() ===
+        end.getMonth();
+
+    const lastDayOfStartMonth =
+      new Date(
+        start.getFullYear(),
+        start.getMonth() + 1,
+        0
+      ).getDate();
+
+    // 1-15
+    if (
+      start.getDate() === 1 &&
+      end.getDate() === 15 &&
+      sameMonth
+    ) {
+      return "Semi-Monthly";
+    }
+
+    // 16-end of month
+    if (
+      start.getDate() === 16 &&
+      end.getDate() ===
+        lastDayOfStartMonth &&
+      sameMonth
+    ) {
+      return "Semi-Monthly";
+    }
+
+    // Complete month
+    if (
+      start.getDate() === 1 &&
+      end.getDate() ===
+        lastDayOfStartMonth &&
+      sameMonth
+    ) {
+      return "Monthly";
+    }
+
+    // Complete year
+    if (
+      start.getMonth() === 0 &&
+      start.getDate() === 1 &&
+      end.getMonth() === 11 &&
+      end.getDate() === 31 &&
+      sameYear
+    ) {
+      return "Yearly";
+    }
+
+    return "Custom";
+  };
+
+  // =========================
+  // PAYROLL SUMMARY LABEL
+  // =========================
 
   const payrollSummaryLabel =
-    payrollPeriodFilter === "week"
-      ? "Weekly payroll overview"
-      : payrollPeriodFilter === "month"
-      ? latestPayPeriod
-        ? `Payroll period: ${latestPayPeriod}`
-        : "Monthly payroll overview"
-      : latestPayPeriod
-      ? `Payroll year: ${new Date(
-          latestPeriodEnd
-        ).getFullYear()}`
-      : "Yearly payroll overview";
+    appliedPayrollStartDate &&
+    appliedPayrollEndDate
+      ? `${getPayrollPeriodType(
+          appliedPayrollStartDate,
+          appliedPayrollEndDate
+        )}: ${formatDateForDisplay(
+          appliedPayrollStartDate
+        )} - ${formatDateForDisplay(
+          appliedPayrollEndDate
+        )}`
+      : "Select a payroll period";
+
+  // =========================
+  // POSITION NAME
+  // =========================
+
+  const getPositionName = (
+    positionId?: number
+  ) => {
+    if (!positionId) {
+      return "No Position";
+    }
+
+    const position =
+      positions.find(
+        (item) =>
+          item.position_id ===
+          positionId
+      );
+
+    return (
+      position?.position_name ||
+      `Position ${positionId}`
+    );
+  };
+
+  // =========================
+  // EMPLOYEE SUMMARY
+  // =========================
+
+  const totalEmployees =
+    employees.filter(
+      (employee) =>
+        employee.employment_status?.toLowerCase() !==
+        "archived"
+    ).length;
+
+  const activeEmployees =
+    employees.filter(
+      (employee) =>
+        employee.employment_status?.toLowerCase() ===
+        "active"
+    ).length;
+
+  // =========================
+  // APPLICANTS
+  // =========================
+
+  const pendingApplicants =
+    recruitments.filter(
+      (item) =>
+        item.recruitment_status?.toLowerCase() !==
+        "hired"
+    ).length;
+
+  // =========================
+  // TODAY'S ATTENDANCE
+  // =========================
+
+  const todayAttendance =
+    attendance.filter(
+      (item) => {
+        const attendanceDate =
+          String(item.date).substring(
+            0,
+            10
+          );
+
+        return (
+          attendanceDate === today
+        );
+      }
+    );
+
+  const presentToday =
+    todayAttendance.filter(
+      (item) =>
+        item.status?.toLowerCase() ===
+        "present"
+    ).length;
+
+  const lateToday =
+    todayAttendance.filter(
+      (item) =>
+        item.status?.toLowerCase() ===
+        "late"
+    ).length;
+
+  const absentToday =
+    todayAttendance.filter(
+      (item) =>
+        item.status?.toLowerCase() ===
+        "absent"
+    ).length;
+
+  const leaveToday =
+    todayAttendance.filter(
+      (item) =>
+        item.status?.toLowerCase() ===
+        "leave"
+    ).length;
+
+  // =========================
+  // PENDING LEAVE
+  // =========================
+
+  const pendingLeave =
+    leaves.filter(
+      (item) =>
+        item.status?.toLowerCase() ===
+        "pending"
+    ).length;
+
+  // =========================
+  // RECENT EMPLOYEES
+  // =========================
+
+  const recentEmployees =
+    [...employees]
+      .filter(
+        (employee) =>
+          employee.employment_status?.toLowerCase() !==
+          "archived"
+      )
+      .sort((a, b) => {
+        const dateA =
+          a.hire_date
+            ? new Date(
+                a.hire_date
+              ).getTime()
+            : 0;
+
+        const dateB =
+          b.hire_date
+            ? new Date(
+                b.hire_date
+              ).getTime()
+            : 0;
+
+        if (dateB !== dateA) {
+          return dateB - dateA;
+        }
+
+        return (
+          b.employee_id -
+          a.employee_id
+        );
+      });
+
+  // =========================
+  // PAYROLL
+  // =========================
+
+  const filteredPayroll =
+    payroll.filter((item) => {
+      const startDate =
+        getPayPeriodStartDate(
+          item.pay_period
+        );
+
+      const endDate =
+        getPayPeriodEndDate(
+          item.pay_period
+        );
+
+      if (
+        !startDate ||
+        !endDate ||
+        !appliedPayrollStartDate ||
+        !appliedPayrollEndDate
+      ) {
+        return false;
+      }
+
+      const selectedStart =
+        new Date(
+          `${appliedPayrollStartDate}T00:00:00`
+        ).getTime();
+
+      const selectedEnd =
+        new Date(
+          `${appliedPayrollEndDate}T23:59:59`
+        ).getTime();
+
+      if (
+        !selectedStart ||
+        !selectedEnd
+      ) {
+        return false;
+      }
+
+      // Include payroll if its pay period
+      // overlaps the selected date range.
+      return (
+        endDate >= selectedStart &&
+        startDate <= selectedEnd
+      );
+    });
+
+  const displayedPayroll =
+    filteredPayroll;
+
+  const totalPayroll =
+    displayedPayroll.reduce(
+      (total, item) =>
+        total +
+        Number(
+          item.net_salary || 0
+        ),
+      0
+    );
+
+  const recentPayroll =
+    [...displayedPayroll]
+      .sort((a, b) => {
+        const dateDifference =
+          getPayPeriodEndDate(
+            b.pay_period
+          ) -
+          getPayPeriodEndDate(
+            a.pay_period
+          );
+
+        if (
+          dateDifference !== 0
+        ) {
+          return dateDifference;
+        }
+
+        return (
+          b.payroll_id -
+          a.payroll_id
+        );
+      })
+      .slice(0, 4);
 
   // =========================
   // RECENT LEAVE REQUESTS
   // =========================
 
-  const recentLeaves = [...leaves]
-    .sort((a, b) => b.leave_id - a.leave_id)
-    .slice(0, 3);
+  const recentLeaves =
+    [...leaves]
+      .sort(
+        (a, b) =>
+          b.leave_id -
+          a.leave_id
+      )
+      .slice(0, 3);
 
   // =========================
   // AVATAR
@@ -717,17 +1104,35 @@ export default function Dashboard() {
   // STATUS CLASS
   // =========================
 
-  const getStatusClass = (status: string) => {
-    const value = status?.toLowerCase();
+  const getStatusClass = (
+    status: string
+  ) => {
+    const value =
+      status?.toLowerCase();
 
-    if (value === "active") return "active";
-    if (value === "on leave" || value === "leave")
+    if (value === "active")
+      return "active";
+
+    if (
+      value === "on leave" ||
+      value === "leave"
+    )
       return "leave";
-    if (value === "pending") return "pending";
-    if (value === "approved") return "approved";
-    if (value === "rejected") return "rejected";
-    if (value === "paid") return "paid";
-    if (value === "processed") return "processed";
+
+    if (value === "pending")
+      return "pending";
+
+    if (value === "approved")
+      return "approved";
+
+    if (value === "rejected")
+      return "rejected";
+
+    if (value === "paid")
+      return "paid";
+
+    if (value === "processed")
+      return "processed";
 
     return "pending";
   };
@@ -752,7 +1157,9 @@ export default function Dashboard() {
         <div className="page-header">
 
           <div>
-            <h1>Dashboard</h1>
+            <h1>
+              Dashboard
+            </h1>
 
             <p>
               Welcome back! Here's your HR overview.
@@ -765,81 +1172,89 @@ export default function Dashboard() {
 
         </div>
 
-       {/* =========================
-              SUMMARY CARDS
-          ========================= */}
+        {/* =========================
+            SUMMARY CARDS
+        ========================= */}
 
-          <div className="stats-grid">
+        <div className="stats-grid">
 
-            <Link
-              href="/employees"
-              className="stat-card stat-card-link"
-            >
-              <div className="stat-title">
-                TOTAL EMPLOYEES
-              </div>
+          <Link
+            href="/employees"
+            className="stat-card stat-card-link"
+          >
+            <div className="stat-title">
+              TOTAL EMPLOYEES
+            </div>
 
-              <div className="stat-number">
-                {loading ? "..." : totalEmployees}
-              </div>
+            <div className="stat-number">
+              {loading
+                ? "..."
+                : totalEmployees}
+            </div>
 
-              <div className="stat-description">
-                {activeEmployees} active employees
-              </div>
-            </Link>
+            <div className="stat-description">
+              {activeEmployees} active employees
+            </div>
+          </Link>
 
-            <Link
-              href="/recruitment"
-              className="stat-card stat-card-link"
-            >
-              <div className="stat-title">
-                PENDING APPLICANTS
-              </div>
+          <Link
+            href="/recruitment"
+            className="stat-card stat-card-link"
+          >
+            <div className="stat-title">
+              PENDING APPLICANTS
+            </div>
 
-              <div className="stat-number">
-                {loading ? "..." : pendingApplicants}
-              </div>
+            <div className="stat-number">
+              {loading
+                ? "..."
+                : pendingApplicants}
+            </div>
 
-              <div className="stat-description">
-                Applications to review
-              </div>
-            </Link>
+            <div className="stat-description">
+              Applications to review
+            </div>
+          </Link>
 
-            <Link
-              href="/attendance"
-              className="stat-card stat-card-link"
-            >
-              <div className="stat-title">
-                TODAY'S ATTENDANCE
-              </div>
+          <Link
+            href="/attendance"
+            className="stat-card stat-card-link"
+          >
+            <div className="stat-title">
+              TODAY'S ATTENDANCE
+            </div>
 
-              <div className="stat-number">
-                {loading ? "..." : presentToday}
-              </div>
+            <div className="stat-number">
+              {loading
+                ? "..."
+                : presentToday}
+            </div>
 
-              <div className="stat-description">
-                Present today
-              </div>
-            </Link>
+            <div className="stat-description">
+              Present today
+            </div>
+          </Link>
 
-            <Link
-              href="/leave"
-              className="stat-card stat-card-link"
-            >
-              <div className="stat-title">
-                PENDING LEAVE
-              </div>
+          <Link
+            href="/leave"
+            className="stat-card stat-card-link"
+          >
+            <div className="stat-title">
+              PENDING LEAVE
+            </div>
 
-              <div className="stat-number">
-                {loading ? "..." : pendingLeave}
-              </div>
+            <div className="stat-number">
+              {loading
+                ? "..."
+                : pendingLeave}
+            </div>
 
-              <div className="stat-description">
-                Requests awaiting approval
-              </div>
-            </Link>
+            <div className="stat-description">
+              Requests awaiting approval
+            </div>
+          </Link>
 
-          </div>
+        </div>
 
         {/* =========================
             MIDDLE SECTION
@@ -872,8 +1287,6 @@ export default function Dashboard() {
 
             </div>
 
-            {/* SCROLLABLE RECENT EMPLOYEES */}
-
             <div
               className="table-wrapper"
               style={{
@@ -888,15 +1301,24 @@ export default function Dashboard() {
 
                 <thead>
                   <tr>
-                    <th>EMPLOYEE</th>
-                    <th>POSITION</th>
-                    <th>STATUS</th>
+                    <th>
+                      EMPLOYEE
+                    </th>
+
+                    <th>
+                      POSITION
+                    </th>
+
+                    <th>
+                      STATUS
+                    </th>
                   </tr>
                 </thead>
 
                 <tbody>
 
-                  {recentEmployees.length === 0 ? (
+                  {recentEmployees.length ===
+                  0 ? (
 
                     <tr>
                       <td colSpan={3}>
@@ -906,62 +1328,77 @@ export default function Dashboard() {
 
                   ) : (
 
-                    recentEmployees.map((employee) => (
+                    recentEmployees.map(
+                      (employee) => (
 
-                      <tr key={employee.employee_id}>
+                        <tr
+                          key={
+                            employee.employee_id
+                          }
+                        >
 
-                        <td>
+                          <td>
 
-                          <div className="employee-name">
+                            <div className="employee-name">
 
-                            <div className="employee-avatar">
-                              {getInitials(
-                                employee.first_name,
-                                employee.last_name
-                              )}
+                              <div className="employee-avatar">
+                                {getInitials(
+                                  employee.first_name,
+                                  employee.last_name
+                                )}
+                              </div>
+
+                              <div>
+
+                                <strong>
+                                  {
+                                    employee.first_name
+                                  }{" "}
+                                  {
+                                    employee.last_name
+                                  }
+                                </strong>
+
+                                <small>
+                                  ID:{" "}
+                                  {String(
+                                    employee.employee_id
+                                  ).padStart(
+                                    3,
+                                    "0"
+                                  )}
+                                </small>
+
+                              </div>
+
                             </div>
 
-                            <div>
+                          </td>
 
-                              <strong>
-                                {employee.first_name}{" "}
-                                {employee.last_name}
-                              </strong>
+                          <td>
+                            {getPositionName(
+                              employee.position_id
+                            )}
+                          </td>
 
-                              <small>
-                                ID:{" "}
-                                {String(
-                                  employee.employee_id
-                                ).padStart(3, "0")}
-                              </small>
+                          <td>
 
-                            </div>
+                            <span
+                              className={`status ${getStatusClass(
+                                employee.employment_status
+                              )}`}
+                            >
+                              {
+                                employee.employment_status
+                              }
+                            </span>
 
-                          </div>
+                          </td>
 
-                        </td>
+                        </tr>
 
-                        <td>
-                          {getPositionName(
-                            employee.position_id
-                          )}
-                        </td>
-
-                        <td>
-
-                          <span
-                            className={`status ${getStatusClass(
-                              employee.employment_status
-                            )}`}
-                          >
-                            {employee.employment_status}
-                          </span>
-
-                        </td>
-
-                      </tr>
-
-                    ))
+                      )
+                    )
 
                   )}
 
@@ -973,7 +1410,9 @@ export default function Dashboard() {
 
           </div>
 
-          {/* PAYROLL SUMMARY */}
+          {/* =========================
+              PAYROLL SUMMARY
+          ========================= */}
 
           <div className="employee-card">
 
@@ -985,57 +1424,206 @@ export default function Dashboard() {
                 </h2>
 
                 <p>
-                  Current payroll overview
+                  Select a payroll date range
                 </p>
               </div>
 
-              <div className="period-buttons">
+              {/* =========================
+                  PAYROLL CALENDAR BUTTON
+              ========================= */}
 
-                <button
-                  type="button"
-                  className={
-                    payrollPeriodFilter === "week"
-                      ? "selected"
-                      : ""
-                  }
-                  onClick={() =>
-                    setPayrollPeriodFilter("week")
-                  }
-                >
-                  Week
-                </button>
+              <button
+                type="button"
+                className="pay-period-display dashboard-pay-period-display"
+                onClick={
+                  openPayrollCalendar
+                }
+              >
+                📅{" "}
+                {payrollStartDate &&
+                payrollEndDate
+                  ? `${formatDateForDisplay(
+                      payrollStartDate
+                    )} - ${formatDateForDisplay(
+                      payrollEndDate
+                    )}`
+                  : "Select period"}
+              </button>
 
-                <button
-                  type="button"
-                  className={
-                    payrollPeriodFilter === "month"
-                      ? "selected"
-                      : ""
-                  }
-                  onClick={() =>
-                    setPayrollPeriodFilter("month")
-                  }
-                >
-                  Month
-                </button>
+            </div>
 
-                <button
-                  type="button"
-                  className={
-                    payrollPeriodFilter === "year"
-                      ? "selected"
-                      : ""
-                  }
-                  onClick={() =>
-                    setPayrollPeriodFilter("year")
-                  }
-                >
-                  Year
-                </button>
+            {/* =========================
+                PAYROLL CALENDAR
+            ========================= */}
+
+            {showPayrollCalendar && (
+
+              <div className="pay-period-calendar">
+
+                <div className="calendar-header">
+
+                  <button
+                    type="button"
+                    onClick={() =>
+                      changeCalendarMonth(-1)
+                    }
+                  >
+                    ‹
+                  </button>
+
+                  <strong>
+                    {getCalendarTitle()}
+                  </strong>
+
+                  <button
+                    type="button"
+                    onClick={() =>
+                      changeCalendarMonth(1)
+                    }
+                  >
+                    ›
+                  </button>
+
+                </div>
+
+                <div className="calendar-selection-info">
+
+                  <span>
+                    {getPayrollPeriodType(
+                      payrollStartDate,
+                      payrollEndDate
+                    )}
+                  </span>
+
+                  <small>
+                    {getPayrollCalendarSelectionText()}
+                  </small>
+
+                </div>
+
+                <div className="calendar-weekdays">
+
+                  {[
+                    "Sun",
+                    "Mon",
+                    "Tue",
+                    "Wed",
+                    "Thu",
+                    "Fri",
+                    "Sat",
+                  ].map(
+                    (day) => (
+                      <span
+                        key={day}
+                      >
+                        {day}
+                      </span>
+                    )
+                  )}
+
+                </div>
+
+                <div className="calendar-days">
+
+                  {getCalendarDays().map(
+                    (date, index) => {
+
+                      if (!date) {
+                        return (
+                          <div
+                            key={`empty-${index}`}
+                            className="calendar-empty"
+                          />
+                        );
+                      }
+
+                      const isStart =
+                        date ===
+                        payrollStartDate;
+
+                      const isEnd =
+                        date ===
+                        payrollEndDate;
+
+                      const inRange =
+                        payrollStartDate &&
+                        payrollEndDate &&
+                        date >=
+                          payrollStartDate &&
+                        date <=
+                          payrollEndDate;
+
+                      return (
+                        <button
+                          type="button"
+                          key={date}
+                          className={`calendar-day ${
+                            inRange
+                              ? "in-range"
+                              : ""
+                          } ${
+                            isStart
+                              ? "range-start"
+                              : ""
+                          } ${
+                            isEnd
+                              ? "range-end"
+                              : ""
+                          }`}
+                          onClick={() =>
+                            handlePayrollDateClick(
+                              date
+                            )
+                          }
+                        >
+                          {Number(
+                            date.substring(
+                              8,
+                              10
+                            )
+                          )}
+                        </button>
+                      );
+                    }
+                  )}
+
+                </div>
+
+                <div className="calendar-actions">
+
+                  <button
+                    type="button"
+                    className="calendar-cancel"
+                    onClick={
+                      cancelPayrollCalendar
+                    }
+                  >
+                    Cancel
+                  </button>
+
+                  <button
+                    type="button"
+                    className="calendar-apply"
+                    onClick={
+                      applyPayrollCalendar
+                    }
+                    disabled={
+                      !payrollStartDate ||
+                      !payrollEndDate
+                    }
+                  >
+                    Apply
+                  </button>
+
+                </div>
+
+                <div className="calendar-note">
+                  Select a start date and end date. You can use the calendar for semi-monthly, monthly, yearly, or custom payroll periods.
+                </div>
 
               </div>
 
-            </div>
+            )}
 
             <div className="payroll-total">
 
@@ -1062,57 +1650,72 @@ export default function Dashboard() {
 
             <div className="chart">
 
-              {recentPayroll.length === 0 ? (
+              {recentPayroll.length ===
+              0 ? (
 
-                <div style={{ padding: "20px" }}>
+                <div
+                  style={{
+                    padding: "20px",
+                  }}
+                >
                   No payroll records found.
                 </div>
 
               ) : (
 
-                recentPayroll.map((item, index) => {
+                recentPayroll.map(
+                  (item, index) => {
 
-                  const maxPayroll =
-                    Math.max(
-                      ...recentPayroll.map(
-                        (record) =>
-                          Number(
-                            record.net_salary || 0
-                          )
-                      ),
-                      1
+                    const maxPayroll =
+                      Math.max(
+                        ...recentPayroll.map(
+                          (record) =>
+                            Number(
+                              record.net_salary ||
+                                0
+                            )
+                        ),
+                        1
+                      );
+
+                    const height =
+                      (Number(
+                        item.net_salary ||
+                          0
+                      ) /
+                        maxPayroll) *
+                      100;
+
+                    return (
+                      <div
+                        className={`bar bar-${
+                          index + 1
+                        }`}
+                        key={
+                          item.payroll_id
+                        }
+                        style={{
+                          height: `${Math.max(
+                            height,
+                            10
+                          )}%`,
+                        }}
+                      >
+                        <span>
+                          ₱
+                          {(
+                            Number(
+                              item.net_salary ||
+                                0
+                            ) /
+                            1000
+                          ).toFixed(0)}
+                          K
+                        </span>
+                      </div>
                     );
-
-                  const height =
-                    (Number(
-                      item.net_salary || 0
-                    ) /
-                      maxPayroll) *
-                    100;
-
-                  return (
-                    <div
-                      className={`bar bar-${index + 1}`}
-                      key={item.payroll_id}
-                      style={{
-                        height: `${Math.max(
-                          height,
-                          10
-                        )}%`,
-                      }}
-                    >
-                      <span>
-                        ₱
-                        {(
-                          Number(
-                            item.net_salary || 0
-                          ) / 1000
-                        ).toFixed(0)}
-                        K
-                      </span>
-                    </div>
-                  );
-                })
+                  }
+                )
 
               )}
 
@@ -1120,14 +1723,18 @@ export default function Dashboard() {
 
             <div className="chart-labels">
 
-              {recentPayroll.map((item) => (
-                <span
-                  key={item.payroll_id}
-                >
-                  {item.employee_name ||
-                    `Employee ${item.employee_id}`}
-                </span>
-              ))}
+              {recentPayroll.map(
+                (item) => (
+                  <span
+                    key={
+                      item.payroll_id
+                    }
+                  >
+                    {item.employee_name ||
+                      `Employee ${item.employee_id}`}
+                  </span>
+                )
+              )}
 
             </div>
 
@@ -1239,7 +1846,8 @@ export default function Dashboard() {
 
             <div className="leave-list">
 
-              {recentLeaves.length === 0 ? (
+              {recentLeaves.length ===
+              0 ? (
 
                 <div className="leave-item">
 
@@ -1259,37 +1867,45 @@ export default function Dashboard() {
 
               ) : (
 
-                recentLeaves.map((leave) => (
+                recentLeaves.map(
+                  (leave) => (
 
-                  <div
-                    className="leave-item"
-                    key={leave.leave_id}
-                  >
+                    <div
+                      className="leave-item"
+                      key={
+                        leave.leave_id
+                      }
+                    >
 
-                    <div>
+                      <div>
 
-                      <strong>
-                        {leave.employee_name ||
-                          `Employee ${leave.employee_id}`}
-                      </strong>
+                        <strong>
+                          {leave.employee_name ||
+                            `Employee ${leave.employee_id}`}
+                        </strong>
 
-                      <span>
-                        {leave.leave_type}
+                        <span>
+                          {
+                            leave.leave_type
+                          }
+                        </span>
+
+                      </div>
+
+                      <span
+                        className={`status ${getStatusClass(
+                          leave.status
+                        )}`}
+                      >
+                        {
+                          leave.status
+                        }
                       </span>
 
                     </div>
 
-                    <span
-                      className={`status ${getStatusClass(
-                        leave.status
-                      )}`}
-                    >
-                      {leave.status}
-                    </span>
-
-                  </div>
-
-                ))
+                  )
+                )
 
               )}
 

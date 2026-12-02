@@ -2,7 +2,7 @@ from fastapi import APIRouter, HTTPException, Depends
 from pydantic import BaseModel
 from datetime import datetime
 from database import get_db_connection
-from auth import require_hr, require_admin
+from auth import current_user, require_hr, require_admin
 import calendar
 import re
 
@@ -10,6 +10,20 @@ router = APIRouter(
     prefix="/payroll",
     tags=["Payroll"]
 )
+
+
+# =========================================================
+# OVERTIME SETTINGS
+# =========================================================
+
+REGULAR_WORK_HOURS_PER_DAY = 8
+
+# Regular work schedule ends at 5:00 PM.
+# The Attendance router calculates overtime hours
+# based on Time Out being later than 5:00 PM.
+
+# Philippine ordinary-day overtime rate
+OVERTIME_RATE_MULTIPLIER = 1.25
 
 
 # =========================================================
@@ -118,7 +132,10 @@ def calculate_attendance(
 
         cur.execute(
             """
-            SELECT status
+            SELECT
+                status,
+                time_in,
+                time_out
             FROM "Attendance"
             WHERE employee_id = %s
               AND date BETWEEN %s AND %s
@@ -138,8 +155,17 @@ def calculate_attendance(
         absent_days = 0
         leave_days = 0
 
+        total_overtime_hours = 0.0
+
         for row in rows:
+
             status = row[0]
+            time_in = row[1]
+            time_out = row[2]
+
+            # ---------------------------------------------
+            # ATTENDANCE STATUS
+            # ---------------------------------------------
 
             if status == "Present":
                 present_days += 1
@@ -150,8 +176,33 @@ def calculate_attendance(
             elif status == "Absent":
                 absent_days += 1
 
-            elif status == "Leave":
+            elif status in ("Leave", "On Leave"):
                 leave_days += 1
+
+            # ---------------------------------------------
+            # OVERTIME
+            # ---------------------------------------------
+
+            if (
+                time_in is not None
+                and time_out is not None
+                and status in ("Present", "Late")
+            ):
+
+                from routers.attendance import calculate_overtime_hours
+
+                daily_overtime = calculate_overtime_hours(
+                    time_in,
+                    time_out
+                )
+
+                total_overtime_hours += daily_overtime
+
+        # Round total OT hours
+        total_overtime_hours = round(
+            total_overtime_hours,
+            2
+        )
 
         # Every 3 late days = 1 additional absence
         late_converted_absences = late_days // 3
@@ -199,12 +250,66 @@ def calculate_attendance(
                 daily_rate,
 
             "attendance_deduction":
-                attendance_deduction
+                attendance_deduction,
+
+            "overtime_hours":
+                total_overtime_hours
         }
 
     finally:
         cur.close()
         conn.close()
+
+
+# =========================================================
+# OVERTIME PAY CALCULATION
+# =========================================================
+
+def calculate_overtime_pay(
+    monthly_basic_salary: float,
+    overtime_hours: float
+):
+    """
+    Calculates ordinary-day overtime pay.
+
+    Formula:
+
+        Daily Rate = Monthly Salary / 26
+        Hourly Rate = Daily Rate / 8
+        OT Rate = Hourly Rate x 1.25
+        OT Pay = OT Hours x OT Rate
+    """
+
+    daily_rate = monthly_basic_salary / 26
+
+    hourly_rate = (
+        daily_rate /
+        REGULAR_WORK_HOURS_PER_DAY
+    )
+
+    overtime_hourly_rate = (
+        hourly_rate *
+        OVERTIME_RATE_MULTIPLIER
+    )
+
+    overtime_pay = (
+        overtime_hours *
+        overtime_hourly_rate
+    )
+
+    return {
+        "hourly_rate":
+            hourly_rate,
+
+        "overtime_hourly_rate":
+            overtime_hourly_rate,
+
+        "overtime_hours":
+            overtime_hours,
+
+        "overtime_pay":
+            round(overtime_pay, 2)
+    }
 
 
 # =========================================================
@@ -287,14 +392,19 @@ def calculate_payroll_values(
         # OVERTIME
         # -------------------------------------------------
 
-        overtime_amount = float(
-            overtime or 0
+        overtime_hours = attendance[
+            "overtime_hours"
+        ]
+
+        overtime_calculation = calculate_overtime_pay(
+            monthly_basic_salary,
+            overtime_hours
         )
 
-        # Prevent negative overtime
-        overtime_amount = max(
-            0,
-            overtime_amount
+        overtime_amount = (
+            overtime_calculation[
+                "overtime_pay"
+            ]
         )
 
         # -------------------------------------------------
@@ -403,6 +513,19 @@ def calculate_payroll_values(
 
             "overtime":
                 overtime_amount,
+
+            "overtime_hours":
+                overtime_hours,
+
+            "hourly_rate":
+                overtime_calculation[
+                    "hourly_rate"
+                ],
+
+            "overtime_hourly_rate":
+                overtime_calculation[
+                    "overtime_hourly_rate"
+                ],
 
             **attendance
         }
@@ -569,6 +692,15 @@ def calculate_payroll(
             "attendance_deduction":
                 result["attendance_deduction"],
 
+            "overtime_hours":
+                result["overtime_hours"],
+
+            "hourly_rate":
+                result["hourly_rate"],
+
+            "overtime_hourly_rate":
+                result["overtime_hourly_rate"],
+
             "overtime":
                 result["overtime"],
 
@@ -662,16 +794,6 @@ def get_payroll(
 
             pay_period = row[4]
 
-            overtime = float(
-                row[5] or 0
-            )
-
-            stored_deductions = float(
-                row[10] or 0
-            )
-
-            payroll_status = row[13]
-
             # Recalculate attendance for the selected period
             attendance = calculate_attendance(
                 employee_id,
@@ -683,6 +805,35 @@ def get_payroll(
                 attendance["daily_rate"]
                 * attendance["period_days"]
             )
+
+            # -------------------------------------------------
+            # OVERTIME
+            # -------------------------------------------------
+
+            overtime_calculation = calculate_overtime_pay(
+                basic_salary,
+                attendance["overtime_hours"]
+            )
+
+            overtime_hours = (
+                attendance["overtime_hours"]
+            )
+
+            overtime = (
+                overtime_calculation[
+                    "overtime_pay"
+                ]
+            )
+
+            # -------------------------------------------------
+            # STORED OTHER DEDUCTIONS
+            # -------------------------------------------------
+
+            stored_deductions = float(
+                row[10] or 0
+            )
+
+            payroll_status = row[13]
 
             # -------------------------------------------------
             # GROSS
@@ -763,6 +914,19 @@ def get_payroll(
                 "overtime":
                     overtime,
 
+                "overtime_hours":
+                    overtime_hours,
+
+                "hourly_rate":
+                    overtime_calculation[
+                        "hourly_rate"
+                    ],
+
+                "overtime_hourly_rate":
+                    overtime_calculation[
+                        "overtime_hourly_rate"
+                    ],
+
                 "gross_salary":
                     gross_salary,
 
@@ -833,6 +997,305 @@ def get_payroll(
 
 
 # =========================================================
+# GET MY PAYROLL
+# =========================================================
+
+@router.get("/me")
+def get_my_payroll(
+    user: dict = Depends(current_user)
+):
+
+    user_id = user.get("sub")
+
+    if not user_id:
+        raise HTTPException(
+            status_code=401,
+            detail="Invalid user session"
+        )
+
+    conn = get_db_connection()
+    cur = conn.cursor()
+
+    try:
+
+        # -------------------------------------------------
+        # FIND EMPLOYEE RECORD USING JWT USER ID
+        # -------------------------------------------------
+
+        cur.execute(
+            """
+            SELECT employee_id
+            FROM "EmployeeRecords"
+            WHERE "UserID" = %s
+            """,
+            (user_id,)
+        )
+
+        employee = cur.fetchone()
+
+        if not employee:
+            raise HTTPException(
+                status_code=404,
+                detail="Employee record not found."
+            )
+
+        employee_id = employee[0]
+
+        # -------------------------------------------------
+        # GET ONLY THIS EMPLOYEE'S PAYROLL
+        # -------------------------------------------------
+
+        cur.execute(
+            """
+            SELECT
+                p.payroll_id,
+                p.employee_id,
+                e.first_name || ' ' || e.last_name AS employee_name,
+                pos.basic_salary,
+                p.pay_period,
+                p.overtime,
+                p.gross_salary,
+                p.sss,
+                p.philhealth,
+                p.pag_ibig,
+                p.deductions,
+                p.net_salary,
+                p."13th_month_pay",
+                p.payroll_status,
+                p.payment_date
+            FROM "Payroll" p
+            LEFT JOIN "EmployeeRecords" e
+                ON p.employee_id = e.employee_id
+            LEFT JOIN "Position" pos
+                ON e.position_id = pos.position_id
+            WHERE p.employee_id = %s
+            ORDER BY p.payroll_id DESC
+            """,
+            (employee_id,)
+        )
+
+        rows = cur.fetchall()
+
+        payroll = []
+
+        for row in rows:
+
+            payroll_id = row[0]
+            employee_id = row[1]
+            employee_name = row[2]
+
+            basic_salary = float(
+                row[3] or 0
+            )
+
+            pay_period = row[4]
+
+            # Recalculate attendance for the selected period
+            attendance = calculate_attendance(
+                employee_id,
+                pay_period,
+                basic_salary
+            )
+
+            period_basic_salary = (
+                attendance["daily_rate"]
+                * attendance["period_days"]
+            )
+
+            # -------------------------------------------------
+            # OVERTIME
+            # -------------------------------------------------
+
+            overtime_calculation = calculate_overtime_pay(
+                basic_salary,
+                attendance["overtime_hours"]
+            )
+
+            overtime_hours = (
+                attendance["overtime_hours"]
+            )
+
+            overtime = (
+                overtime_calculation[
+                    "overtime_pay"
+                ]
+            )
+
+            # -------------------------------------------------
+            # STORED OTHER DEDUCTIONS
+            # -------------------------------------------------
+
+            stored_deductions = float(
+                row[10] or 0
+            )
+
+            payroll_status = row[13]
+
+            # -------------------------------------------------
+            # GROSS
+            # -------------------------------------------------
+
+            gross_salary = (
+                period_basic_salary
+                + overtime
+                - attendance["attendance_deduction"]
+            )
+
+            gross_salary = max(
+                0,
+                gross_salary
+            )
+
+            # -------------------------------------------------
+            # GOVERNMENT CONTRIBUTIONS
+            # -------------------------------------------------
+
+            sss = calculate_sss(
+                basic_salary
+            )
+
+            philhealth = calculate_philhealth(
+                basic_salary
+            )
+
+            pag_ibig = calculate_pagibig(
+                basic_salary
+            )
+
+            # -------------------------------------------------
+            # 13TH MONTH
+            # -------------------------------------------------
+
+            thirteenth_month_pay = (
+                period_basic_salary / 12
+            )
+
+            # -------------------------------------------------
+            # NET
+            # -------------------------------------------------
+
+            net_salary = (
+                gross_salary
+                - sss
+                - philhealth
+                - pag_ibig
+                - stored_deductions
+            )
+
+            net_salary = max(
+                0,
+                net_salary
+            )
+
+            payroll.append({
+
+                "payroll_id":
+                    payroll_id,
+
+                "employee_id":
+                    employee_id,
+
+                "employee_name":
+                    employee_name,
+
+                "basic_salary":
+                    basic_salary,
+
+                "period_basic_salary":
+                    period_basic_salary,
+
+                "pay_period":
+                    pay_period,
+
+                "overtime":
+                    overtime,
+
+                "overtime_hours":
+                    overtime_hours,
+
+                "hourly_rate":
+                    overtime_calculation[
+                        "hourly_rate"
+                    ],
+
+                "overtime_hourly_rate":
+                    overtime_calculation[
+                        "overtime_hourly_rate"
+                    ],
+
+                "gross_salary":
+                    gross_salary,
+
+                "sss":
+                    sss,
+
+                "philhealth":
+                    philhealth,
+
+                "pag_ibig":
+                    pag_ibig,
+
+                "deductions":
+                    stored_deductions,
+
+                "net_salary":
+                    net_salary,
+
+                "13th_month_pay":
+                    thirteenth_month_pay,
+
+                "payroll_status":
+                    payroll_status,
+
+                "payment_date":
+                    row[14],
+
+                "period_days":
+                    attendance["period_days"],
+
+                "present_days":
+                    attendance["present_days"],
+
+                "absent_days":
+                    attendance["total_absences"],
+
+                "late_days":
+                    attendance["late_days"],
+
+                "leave_days":
+                    attendance["leave_days"],
+
+                "late_converted_absences":
+                    attendance["late_converted_absences"],
+
+                "remaining_late_days":
+                    attendance["remaining_late_days"],
+
+                "daily_rate":
+                    attendance["daily_rate"],
+
+                "attendance_deduction":
+                    attendance["attendance_deduction"]
+            })
+
+        return payroll
+
+    except HTTPException:
+        raise
+
+    except Exception as e:
+
+        raise HTTPException(
+            status_code=500,
+            detail=str(e)
+        )
+
+    finally:
+        cur.close()
+        conn.close()
+
+
+# =========================================================
 # GET SINGLE PAYROLL
 # =========================================================
 
@@ -885,10 +1348,6 @@ def get_single_payroll(
 
         pay_period = row[4]
 
-        overtime = float(
-            row[5] or 0
-        )
-
         deductions = float(
             row[6] or 0
         )
@@ -896,7 +1355,7 @@ def get_single_payroll(
         result = calculate_payroll_values(
             employee_id,
             pay_period,
-            overtime,
+            0,
             deductions
         )
 
@@ -925,6 +1384,15 @@ def get_single_payroll(
 
             "overtime":
                 result["overtime"],
+
+            "overtime_hours":
+                result["overtime_hours"],
+
+            "hourly_rate":
+                result["hourly_rate"],
+
+            "overtime_hourly_rate":
+                result["overtime_hourly_rate"],
 
             "gross_salary":
                 result["gross_salary"],
@@ -1011,7 +1479,7 @@ def create_payroll(
         result = calculate_payroll_values(
             data.employee_id,
             data.pay_period,
-            data.overtime,
+            0,
             data.deductions
         )
 
@@ -1069,7 +1537,13 @@ def create_payroll(
                 "Payroll created successfully.",
 
             "payroll_id":
-                payroll_id
+                payroll_id,
+
+            "overtime_hours":
+                result["overtime_hours"],
+
+            "overtime":
+                result["overtime"]
         }
 
     except HTTPException:
@@ -1126,7 +1600,7 @@ def update_payroll(
         result = calculate_payroll_values(
             data.employee_id,
             data.pay_period,
-            data.overtime,
+            0,
             data.deductions
         )
 
@@ -1176,7 +1650,13 @@ def update_payroll(
 
         return {
             "message":
-                "Payroll updated successfully."
+                "Payroll updated successfully.",
+
+            "overtime_hours":
+                result["overtime_hours"],
+
+            "overtime":
+                result["overtime"]
         }
 
     except HTTPException:

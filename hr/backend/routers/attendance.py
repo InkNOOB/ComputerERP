@@ -3,12 +3,137 @@ from pydantic import BaseModel
 from datetime import date, time, datetime, timedelta
 from zoneinfo import ZoneInfo
 from database import get_db_connection
-from auth import require_hr, require_admin
+from auth import current_user, require_hr, require_admin
 
 router = APIRouter(
     prefix="/attendance",
     tags=["Attendance"]
 )
+
+
+# =========================================================
+# ATTENDANCE SCHEDULE
+# =========================================================
+
+OFFICIAL_START_TIME = time(8, 0)
+GRACE_PERIOD_MINUTES = 15
+
+# Regular working hours
+REGULAR_WORK_HOURS = 8.0
+
+# Unpaid meal break
+MEAL_BREAK_HOURS = 1.0
+
+# 8:00 AM + 15 minutes = 8:15 AM
+# Anything after 8:15 AM is Late.
+
+
+def determine_attendance_status(time_in: time | None) -> str:
+    """
+    Determines attendance status based on Time In.
+
+    Rules:
+    - No Time In -> Absent
+    - 8:00 AM to 8:15 AM -> Present
+    - After 8:15 AM -> Late
+    """
+
+    if time_in is None:
+        return "Absent"
+
+    # Remove microseconds so comparison is consistent.
+    time_in = time_in.replace(microsecond=0)
+
+    grace_end_time = (
+        datetime.combine(date.today(), OFFICIAL_START_TIME)
+        + timedelta(minutes=GRACE_PERIOD_MINUTES)
+    ).time()
+
+    if time_in <= grace_end_time:
+        return "Present"
+
+    return "Late"
+
+
+# =========================================================
+# OVERTIME CALCULATION
+# =========================================================
+
+def calculate_overtime_hours(
+    time_in: time | None,
+    time_out: time | None
+) -> float:
+    """
+    Calculates overtime based on actual hours worked.
+
+    Rules:
+    - Regular work = 8 actual working hours
+    - 1-hour unpaid meal break is deducted
+    - Only hours beyond 8 actual working hours count as OT
+    - Late arrival does NOT automatically create OT
+
+    Examples:
+
+    8:00 AM - 5:00 PM
+    = 9 hours elapsed
+    - 1 hour meal break
+    = 8 hours worked
+    = 0 OT
+
+    8:00 AM - 6:00 PM
+    = 10 hours elapsed
+    - 1 hour meal break
+    = 9 hours worked
+    = 1 OT
+
+    10:00 AM - 6:00 PM
+    = 8 hours elapsed
+    - 1 hour meal break
+    = 7 hours worked
+    = 0 OT
+
+    10:00 AM - 7:00 PM
+    = 9 hours elapsed
+    - 1 hour meal break
+    = 8 hours worked
+    = 0 OT
+
+    10:00 AM - 8:00 PM
+    = 10 hours elapsed
+    - 1 hour meal break
+    = 9 hours worked
+    = 1 OT
+    """
+
+    if time_in is None or time_out is None:
+        return 0.0
+
+    # Combine both times with the same date.
+    start = datetime.combine(date.today(), time_in)
+    end = datetime.combine(date.today(), time_out)
+
+    # Safety for overnight time records.
+    if end < start:
+        end += timedelta(days=1)
+
+    total_elapsed_hours = (
+        end - start
+    ).total_seconds() / 3600
+
+    # Deduct the unpaid meal break.
+    actual_work_hours = max(
+        total_elapsed_hours - MEAL_BREAK_HOURS,
+        0
+    )
+
+    # Only hours beyond 8 actual working hours are OT.
+    overtime_hours = max(
+        actual_work_hours - REGULAR_WORK_HOURS,
+        0
+    )
+
+    # Round to 2 decimal places.
+    return round(overtime_hours, 2)
 
 
 class AttendanceCreate(BaseModel):
@@ -32,20 +157,23 @@ class TimeInRequest(BaseModel):
 
 
 # =========================================================
-# AUTOMATIC ABSENCE
+# AUTOMATIC ABSENCE / ON LEAVE
 # =========================================================
 
 def mark_missing_days_absent(conn, cur):
     """
-    Automatically marks active employees as Absent for
-    every missing attendance date from their hire date
-    up to yesterday.
+    Automatically creates attendance records for active employees.
 
-    Existing attendance records are not changed.
-    Today's date is not automatically marked Absent.
-
-    Uses the existing database connection from the
-    attendance endpoint.
+    Rules:
+    - Approved leave takes priority over Absent.
+    - If an employee is on approved leave for a date,
+      the attendance status becomes "On Leave".
+    - Missing past dates without approved leave become "Absent".
+    - Today's date is only created automatically when the
+      employee is on approved leave.
+    - Existing attendance records are normally preserved.
+    - An automatically created Absent record can be changed
+      to On Leave if an approved leave is later added.
     """
 
     # Get current Philippine date
@@ -55,7 +183,8 @@ def mark_missing_days_absent(conn, cur):
 
     today = philippines_now.date()
 
-    # Only finalize dates before today.
+    # Only automatically mark missing dates as Absent
+    # through yesterday.
     yesterday = today - timedelta(days=1)
 
     # Get active employees who have already been hired.
@@ -67,7 +196,7 @@ def mark_missing_days_absent(conn, cur):
         WHERE employment_status = 'Active'
           AND hire_date IS NOT NULL
           AND hire_date <= %s
-    """, (yesterday,))
+    """, (today,))
 
     employees = cur.fetchall()
 
@@ -79,15 +208,54 @@ def mark_missing_days_absent(conn, cur):
         if isinstance(hire_date, datetime):
             hire_date = hire_date.date()
 
-        # Start checking from the employee's hire date.
+        # -------------------------------------------------
+        # GET APPROVED LEAVES FOR THIS EMPLOYEE
+        # -------------------------------------------------
+
+        cur.execute("""
+            SELECT
+                start_date,
+                end_date
+            FROM "Leave"
+            WHERE employee_id = %s
+              AND status = 'Approved'
+        """, (employee_id,))
+
+        approved_leaves = cur.fetchall()
+
+        # -------------------------------------------------
+        # CHECK DATES FROM HIRE DATE THROUGH TODAY
+        # -------------------------------------------------
+
         current_date = hire_date
 
-        # Check every date from hire date through yesterday.
-        while current_date <= yesterday:
+        while current_date <= today:
 
-            # Check whether an attendance record already exists.
+            # Check whether this date is covered
+            # by an approved leave.
+            on_approved_leave = False
+
+            for leave in approved_leaves:
+                leave_start = leave[0]
+                leave_end = leave[1]
+
+                if (
+                    leave_start <= current_date
+                    and current_date <= leave_end
+                ):
+                    on_approved_leave = True
+                    break
+
+            # -------------------------------------------------
+            # CHECK EXISTING ATTENDANCE
+            # -------------------------------------------------
+
             cur.execute("""
-                SELECT attendance_id
+                SELECT
+                    attendance_id,
+                    time_in,
+                    time_out,
+                    status
                 FROM "Attendance"
                 WHERE employee_id = %s
                   AND date = %s
@@ -99,24 +267,79 @@ def mark_missing_days_absent(conn, cur):
 
             existing_record = cur.fetchone()
 
-            # Only create Absent when there is no record.
-            if not existing_record:
-                cur.execute("""
-                    INSERT INTO "Attendance" (
+            # -------------------------------------------------
+            # APPROVED LEAVE
+            # -------------------------------------------------
+
+            if on_approved_leave:
+
+                if existing_record:
+
+                    attendance_id = existing_record[0]
+                    time_in = existing_record[1]
+                    time_out = existing_record[2]
+                    status = existing_record[3]
+
+                    # If the record was automatically marked
+                    # Absent and has no time in/out, change it
+                    # to On Leave.
+                    if (
+                        status == "Absent"
+                        and time_in is None
+                        and time_out is None
+                    ):
+                        cur.execute("""
+                            UPDATE "Attendance"
+                            SET status = 'On Leave'
+                            WHERE attendance_id = %s
+                        """, (attendance_id,))
+
+                else:
+
+                    # Create an On Leave record.
+                    cur.execute("""
+                        INSERT INTO "Attendance" (
+                            employee_id,
+                            date,
+                            time_in,
+                            time_out,
+                            status
+                        )
+                        VALUES (%s, %s, %s, %s, %s)
+                    """, (
                         employee_id,
-                        date,
-                        time_in,
-                        time_out,
-                        status
-                    )
-                    VALUES (%s, %s, %s, %s, %s)
-                """, (
-                    employee_id,
-                    current_date,
-                    None,
-                    None,
-                    "Absent"
-                ))
+                        current_date,
+                        None,
+                        None,
+                        "On Leave"
+                    ))
+
+            # -------------------------------------------------
+            # NORMAL ABSENCE
+            # -------------------------------------------------
+
+            elif current_date <= yesterday:
+
+                # Only create Absent if there is no
+                # attendance record.
+                if not existing_record:
+
+                    cur.execute("""
+                        INSERT INTO "Attendance" (
+                            employee_id,
+                            date,
+                            time_in,
+                            time_out,
+                            status
+                        )
+                        VALUES (%s, %s, %s, %s, %s)
+                    """, (
+                        employee_id,
+                        current_date,
+                        None,
+                        None,
+                        "Absent"
+                    ))
 
             # Move to the next date.
             current_date += timedelta(days=1)
@@ -124,6 +347,7 @@ def mark_missing_days_absent(conn, cur):
 
 # =========================================================
 # GET ALL ATTENDANCE
+# HR ONLY
 # =========================================================
 
 @router.get("/")
@@ -135,11 +359,11 @@ def get_attendance(
     cur = conn.cursor()
 
     try:
-        # Automatically create missing attendance records
-        # from each employee's hire date up to yesterday.
+        # Automatically create/update attendance records
+        # based on approved leave and missing attendance.
         mark_missing_days_absent(conn, cur)
 
-        # Save any automatically created Absent records.
+        # Save automatically created/updated records.
         conn.commit()
 
         cur.execute("""
@@ -163,6 +387,12 @@ def get_attendance(
         attendance = []
 
         for row in rows:
+
+            overtime_hours = calculate_overtime_hours(
+                row[5],
+                row[6]
+            )
+
             attendance.append({
                 "attendance_id": row[0],
                 "employee_id": row[1],
@@ -170,7 +400,8 @@ def get_attendance(
                 "date": row[4],
                 "time_in": row[5],
                 "time_out": row[6],
-                "status": row[7]
+                "status": row[7],
+                "overtime_hours": overtime_hours
             })
 
         return attendance
@@ -189,7 +420,113 @@ def get_attendance(
 
 
 # =========================================================
+# GET MY ATTENDANCE
+# ANY LOGGED-IN EMPLOYEE
+# =========================================================
+
+@router.get("/me")
+def get_my_attendance(
+    user: dict = Depends(current_user)
+):
+
+    user_id = user.get("sub")
+
+    if not user_id:
+        raise HTTPException(
+            status_code=401,
+            detail="Invalid user session"
+        )
+
+    conn = get_db_connection()
+    cur = conn.cursor()
+
+    try:
+        # Find the employee record belonging to
+        # the currently logged-in user.
+        cur.execute("""
+            SELECT employee_id
+            FROM "EmployeeRecords"
+            WHERE "UserID" = %s
+        """, (user_id,))
+
+        employee = cur.fetchone()
+
+        if not employee:
+            raise HTTPException(
+                status_code=404,
+                detail="Employee record not found"
+            )
+
+        employee_id = employee[0]
+
+        # Keep the automatic attendance rules active
+        # so the employee sees current attendance status.
+        mark_missing_days_absent(conn, cur)
+
+        conn.commit()
+
+        # Get only this employee's attendance records.
+        cur.execute("""
+            SELECT
+                a.attendance_id,
+                a.employee_id,
+                e.first_name,
+                e.last_name,
+                a.date,
+                a.time_in,
+                a.time_out,
+                a.status
+            FROM "Attendance" a
+            JOIN "EmployeeRecords" e
+                ON a.employee_id = e.employee_id
+            WHERE a.employee_id = %s
+            ORDER BY a.date DESC, a.attendance_id DESC
+        """, (employee_id,))
+
+        rows = cur.fetchall()
+
+        attendance = []
+
+        for row in rows:
+
+            overtime_hours = calculate_overtime_hours(
+                row[5],
+                row[6]
+            )
+
+            attendance.append({
+                "attendance_id": row[0],
+                "employee_id": row[1],
+                "employee_name": f"{row[2]} {row[3]}",
+                "date": row[4],
+                "time_in": row[5],
+                "time_out": row[6],
+                "status": row[7],
+                "overtime_hours": overtime_hours
+            })
+
+        return attendance
+
+    except HTTPException:
+        conn.rollback()
+        raise
+
+    except Exception as e:
+        conn.rollback()
+
+        raise HTTPException(
+            status_code=500,
+            detail=str(e)
+        )
+
+    finally:
+        cur.close()
+        conn.close()
+
+
+# =========================================================
 # GET ONE ATTENDANCE RECORD
+# HR ONLY
 # =========================================================
 
 @router.get("/{attendance_id}")
@@ -226,6 +563,11 @@ def get_attendance_record(
                 detail="Attendance record not found"
             )
 
+        overtime_hours = calculate_overtime_hours(
+            row[5],
+            row[6]
+        )
+
         return {
             "attendance_id": row[0],
             "employee_id": row[1],
@@ -233,7 +575,8 @@ def get_attendance_record(
             "date": row[4],
             "time_in": row[5],
             "time_out": row[6],
-            "status": row[7]
+            "status": row[7],
+            "overtime_hours": overtime_hours
         }
 
     except HTTPException:
@@ -253,11 +596,7 @@ def get_attendance_record(
 # =========================================================
 # EMPLOYEE TIME IN
 # =========================================================
-# Kept unchanged for now because this endpoint is used
-# by the employee dashboard.
-#
-# We will secure employee identity separately after the
-# HR admin/staff restrictions are finished.
+# Kept available for the employee dashboard.
 # =========================================================
 
 @router.post("/time-in")
@@ -293,8 +632,44 @@ def employee_time_in(request: TimeInRequest):
             microsecond=0
         )
 
-        # Check if employee already has
-        # an attendance record today
+        # -------------------------------------------------
+        # CHECK APPROVED LEAVE
+        # -------------------------------------------------
+
+        cur.execute("""
+            SELECT leave_id
+            FROM "Leave"
+            WHERE employee_id = %s
+              AND status = 'Approved'
+              AND start_date <= %s
+              AND end_date >= %s
+            LIMIT 1
+        """, (
+            request.employee_id,
+            today,
+            today
+        ))
+
+        approved_leave = cur.fetchone()
+
+        if approved_leave:
+            raise HTTPException(
+                status_code=400,
+                detail="You are on approved leave today and cannot Time In."
+            )
+
+        # -------------------------------------------------
+        # DETERMINE ATTENDANCE STATUS
+        # -------------------------------------------------
+
+        attendance_status = determine_attendance_status(
+            current_time
+        )
+
+        # -------------------------------------------------
+        # CHECK EXISTING ATTENDANCE
+        # -------------------------------------------------
+
         cur.execute("""
             SELECT
                 attendance_id,
@@ -322,16 +697,25 @@ def employee_time_in(request: TimeInRequest):
                     detail="You have already timed in today."
                 )
 
+            # If the existing record is On Leave,
+            # do not allow Time In.
+            if existing_record[3] == "On Leave":
+                raise HTTPException(
+                    status_code=400,
+                    detail="You are on approved leave today and cannot Time In."
+                )
+
             # If a record exists but has no time in,
             # update that record.
             cur.execute("""
                 UPDATE "Attendance"
                 SET
                     time_in = %s,
-                    status = 'Present'
+                    status = %s
                 WHERE attendance_id = %s
             """, (
                 current_time,
+                attendance_status,
                 existing_record[0]
             ))
 
@@ -355,7 +739,7 @@ def employee_time_in(request: TimeInRequest):
                 today,
                 current_time,
                 None,
-                "Present"
+                attendance_status
             ))
 
             attendance_id = cur.fetchone()[0]
@@ -367,7 +751,8 @@ def employee_time_in(request: TimeInRequest):
             "attendance_id": attendance_id,
             "date": today,
             "time_in": current_time,
-            "status": "Present"
+            "status": attendance_status,
+            "overtime_hours": 0.0
         }
 
     except HTTPException:
@@ -389,9 +774,6 @@ def employee_time_in(request: TimeInRequest):
 
 # =========================================================
 # EMPLOYEE TIME OUT
-# =========================================================
-# Kept unchanged for now because this endpoint is used
-# by the employee dashboard.
 # =========================================================
 
 @router.put("/time-out/{attendance_id}")
@@ -445,6 +827,19 @@ def employee_time_out(attendance_id: int):
                 detail="You have already timed out today."
             )
 
+        # Prevent Time Out on a leave record
+        if record[5] == "On Leave":
+            raise HTTPException(
+                status_code=400,
+                detail="You are on approved leave and cannot Time Out."
+            )
+
+        # Calculate overtime using the newly recorded Time Out.
+        overtime_hours = calculate_overtime_hours(
+            record[3],
+            current_time
+        )
+
         # Update Time Out
         cur.execute("""
             UPDATE "Attendance"
@@ -460,7 +855,8 @@ def employee_time_out(attendance_id: int):
         return {
             "message": "Time Out recorded successfully",
             "attendance_id": attendance_id,
-            "time_out": current_time
+            "time_out": current_time,
+            "overtime_hours": overtime_hours
         }
 
     except HTTPException:
@@ -482,6 +878,7 @@ def employee_time_out(attendance_id: int):
 
 # =========================================================
 # CREATE ATTENDANCE
+# HR ADMIN ONLY
 # =========================================================
 
 @router.post("/")
@@ -530,6 +927,22 @@ def create_attendance(
                 detail="Attendance record already exists for this employee on this date."
             )
 
+        # Determine status automatically if Time In exists.
+        # Leave/On Leave/Absent can still be manually selected
+        # when there is no Time In.
+        if attendance.time_in is not None:
+            attendance_status = determine_attendance_status(
+                attendance.time_in
+            )
+        else:
+            attendance_status = attendance.status
+
+        # Calculate overtime.
+        overtime_hours = calculate_overtime_hours(
+            attendance.time_in,
+            attendance.time_out
+        )
+
         # Create attendance record
         cur.execute("""
             INSERT INTO "Attendance" (
@@ -546,7 +959,7 @@ def create_attendance(
             attendance.date,
             attendance.time_in,
             attendance.time_out,
-            attendance.status
+            attendance_status
         ))
 
         attendance_id = cur.fetchone()[0]
@@ -555,7 +968,9 @@ def create_attendance(
 
         return {
             "message": "Attendance created successfully",
-            "attendance_id": attendance_id
+            "attendance_id": attendance_id,
+            "status": attendance_status,
+            "overtime_hours": overtime_hours
         }
 
     except HTTPException:
@@ -577,6 +992,7 @@ def create_attendance(
 
 # =========================================================
 # UPDATE ATTENDANCE
+# HR ADMIN ONLY
 # =========================================================
 
 @router.put("/{attendance_id}")
@@ -644,6 +1060,22 @@ def update_attendance(
                 detail="Another attendance record already exists for this employee on this date."
             )
 
+        # Determine status automatically when Time In exists.
+        # If there is no Time In, preserve the status supplied
+        # by the Admin for cases such as Absent or On Leave.
+        if attendance.time_in is not None:
+            attendance_status = determine_attendance_status(
+                attendance.time_in
+            )
+        else:
+            attendance_status = attendance.status
+
+        # Calculate overtime.
+        overtime_hours = calculate_overtime_hours(
+            attendance.time_in,
+            attendance.time_out
+        )
+
         # Update attendance
         cur.execute("""
             UPDATE "Attendance"
@@ -659,7 +1091,7 @@ def update_attendance(
             attendance.date,
             attendance.time_in,
             attendance.time_out,
-            attendance.status,
+            attendance_status,
             attendance_id
         ))
 
@@ -667,7 +1099,9 @@ def update_attendance(
 
         return {
             "message": "Attendance updated successfully",
-            "attendance_id": attendance_id
+            "attendance_id": attendance_id,
+            "status": attendance_status,
+            "overtime_hours": overtime_hours
         }
 
     except HTTPException:
@@ -689,6 +1123,7 @@ def update_attendance(
 
 # =========================================================
 # DELETE ATTENDANCE
+# HR ADMIN ONLY
 # =========================================================
 
 @router.delete("/{attendance_id}")

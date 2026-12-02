@@ -1,9 +1,27 @@
-
 "use client";
 
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import DashboardLayout from "../../components/dashboardlayout";
 import { apiFetch } from "@/lib/api";
+import {
+  Badge,
+  ConfirmDialog,
+  DataList,
+  Field,
+  FormError,
+  Info,
+  ItemCell,
+  Modal,
+  Sub,
+  Toast,
+  btnDanger,
+  btnPrimary,
+  btnSecondary,
+  errorDetail,
+  inputCls,
+  useToast,
+  type Column,
+} from "@/components/erp-ui";
 
 interface Warehouse {
   WH_ID: number;
@@ -24,7 +42,17 @@ interface WarehouseStock {
   stock_status: "Low Stock" | "Normal";
 }
 
+/* Rounded tab style (segmented control) */
+const tabCls = (active: boolean) =>
+  `inline-flex min-h-[44px] flex-1 items-center justify-center rounded-lg px-5 text-sm font-semibold transition-colors sm:flex-none ${
+    active
+      ? "bg-[#365f68] text-white shadow-sm"
+      : "text-[#2B4D55] hover:bg-white"
+  }`;
+
 export default function WarehousesPage() {
+  const { toast, notify } = useToast();
+
   const [warehouses, setWarehouses] = useState<Warehouse[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
@@ -38,16 +66,18 @@ export default function WarehousesPage() {
   const [stockLoading, setStockLoading] = useState(false);
   const [stockError, setStockError] = useState("");
 
-    // Warehouse Stock Search and Filters
+  // Warehouse Stock Search and Filters
   const [stockSearchTerm, setStockSearchTerm] = useState("");
   const [selectedStockWarehouse, setSelectedStockWarehouse] = useState("All");
   const [selectedItemType, setSelectedItemType] = useState("All");
   const [selectedStockStatus, setSelectedStockStatus] = useState("All");
+  const [showFilters, setShowFilters] = useState(false); // phones only: collapse filters to save space
 
   // Edit Reorder Level states
   const [editingStockId, setEditingStockId] = useState<number | null>(null);
   const [editReorderLevel, setEditReorderLevel] = useState("");
   const [savingReorderLevel, setSavingReorderLevel] = useState(false);
+  const [reorderError, setReorderError] = useState("");
 
   // Add Warehouse states
   const [showForm, setShowForm] = useState(false);
@@ -62,27 +92,34 @@ export default function WarehousesPage() {
   const [editWarehouseName, setEditWarehouseName] = useState("");
   const [editLocation, setEditLocation] = useState("");
 
+  // Pop-up form errors + delete confirmation
+  const [formError, setFormError] = useState("");
+  const [warehouseToDelete, setWarehouseToDelete] =
+    useState<Warehouse | null>(null);
+
   // Fetch warehouse records
-  async function fetchWarehouses() {
-    try {
-      setError("");
+const fetchWarehouses = useCallback(async () => {
+  try {
+    setError("");
 
-      const response = await apiFetch("/warehouses/");
+    const response = await apiFetch("/warehouses/");
 
-      if (!response.ok) {
-        throw new Error("Failed to load warehouse records.");
-      }
-
-      const data: Warehouse[] = await response.json();
-      setWarehouses(data);
-    } catch (err) {
-      setError(
-        err instanceof Error ? err.message : "Something went wrong."
-      );
-    } finally {
-      setLoading(false);
+    if (!response.ok) {
+      throw new Error("Failed to load warehouse records.");
     }
+
+    const data: Warehouse[] = await response.json();
+    setWarehouses(data);
+  } catch (err) {
+    setError(err instanceof Error ? err.message : "Something went wrong.");
+  } finally {
+    setLoading(false);
   }
+}, []);
+
+useEffect(() => {
+  fetchWarehouses();
+}, [fetchWarehouses]);
 
   // Fetch Warehouse Stock records
   async function fetchWarehouseStock() {
@@ -90,7 +127,7 @@ export default function WarehousesPage() {
       setStockLoading(true);
       setStockError("");
 
-        const response = await apiFetch("/warehouses/stock");
+      const response = await apiFetch("/warehouses/stock");
 
       if (!response.ok) {
         throw new Error("Failed to load warehouse stock.");
@@ -111,6 +148,21 @@ export default function WarehousesPage() {
     fetchWarehouses();
   }, []);
 
+  // Open / close the Reorder Level pop-up
+  function handleOpenReorder(stock: WarehouseStock) {
+    setEditingStockId(stock.stock_id);
+    setEditReorderLevel(String(stock.reorder_level));
+    setReorderError("");
+    setStockError("");
+  }
+
+  function handleCancelReorder() {
+    setEditingStockId(null);
+    setEditReorderLevel("");
+    setReorderError("");
+    setStockError("");
+  }
+
   // Update Reorder Level
   async function handleUpdateReorderLevel(stockId: number) {
     const reorderLevel = Number(editReorderLevel);
@@ -120,13 +172,13 @@ export default function WarehousesPage() {
       !Number.isSafeInteger(reorderLevel) ||
       reorderLevel < 0
     ) {
-      setStockError("Please enter a valid non-negative whole number.");
+      setReorderError("Please enter a valid non-negative whole number.");
       return;
     }
 
     try {
       setSavingReorderLevel(true);
-      setStockError("");
+      setReorderError("");
 
       const response = await apiFetch(
         `/orders/stock/${stockId}/reorder-level`,
@@ -142,21 +194,18 @@ export default function WarehousesPage() {
       );
 
       if (!response.ok) {
-        const result = await response.json();
-        throw new Error(
-          result.detail || "Failed to update reorder level."
-        );
+        const result = await response.json().catch(() => null);
+        throw new Error(errorDetail(result, "Failed to update reorder level."));
       }
 
       await fetchWarehouseStock();
 
       setEditingStockId(null);
       setEditReorderLevel("");
+      notify("Reorder level updated.");
     } catch (err) {
-      setStockError(
-        err instanceof Error
-          ? err.message
-          : "Something went wrong."
+      setReorderError(
+        err instanceof Error ? err.message : "Something went wrong."
       );
     } finally {
       setSavingReorderLevel(false);
@@ -164,19 +213,17 @@ export default function WarehousesPage() {
   }
 
   // Add Warehouse
-  async function handleAddWarehouse(
-    e: React.FormEvent<HTMLFormElement>
-  ) {
+  async function handleAddWarehouse(e: React.FormEvent<HTMLFormElement>) {
     e.preventDefault();
 
     if (!warehouseName.trim()) {
-      setError("Warehouse name is required.");
+      setFormError("Warehouse name is required.");
       return;
     }
 
     try {
       setSaving(true);
-      setError("");
+      setFormError("");
 
       const response = await apiFetch("/warehouses/", {
         method: "POST",
@@ -190,10 +237,8 @@ export default function WarehousesPage() {
       });
 
       if (!response.ok) {
-        const result = await response.json();
-        throw new Error(
-          result.detail || "Failed to add warehouse."
-        );
+        const result = await response.json().catch(() => null);
+        throw new Error(errorDetail(result, "Failed to add warehouse."));
       }
 
       const newWarehouse: Warehouse = await response.json();
@@ -202,8 +247,9 @@ export default function WarehousesPage() {
       setWarehouseName("");
       setLocation("");
       setShowForm(false);
+      notify("Warehouse added.");
     } catch (err) {
-      setError(
+      setFormError(
         err instanceof Error ? err.message : "Something went wrong."
       );
     } finally {
@@ -211,7 +257,7 @@ export default function WarehousesPage() {
     }
   }
 
-  // Open Edit Warehouse form
+  // Open Edit Warehouse pop-up
   function handleEditClick(warehouse: Warehouse) {
     setShowForm(false);
     setSelectedWarehouse(warehouse);
@@ -219,47 +265,77 @@ export default function WarehousesPage() {
     setEditLocation(warehouse.Location || "");
     setShowEditForm(true);
     setError("");
+    setFormError("");
   }
 
-  // Delete Warehouse
-  async function handleDeleteWarehouse(warehouse: Warehouse) {
-    const confirmed = window.confirm(
-      `Are you sure you want to delete "${warehouse.Warehouse_Name}"?`
-    );
+  // Save Edit Warehouse
+  async function handleUpdateWarehouse(e: React.FormEvent<HTMLFormElement>) {
+    e.preventDefault();
 
-    if (!confirmed) {
+    if (!selectedWarehouse || !editWarehouseName.trim()) {
       return;
     }
 
     try {
-      setError("");
+      setSaving(true);
+      setFormError("");
 
       const response = await apiFetch(
-        `/warehouses/${warehouse.WH_ID}`,
+        `/warehouses/${selectedWarehouse.WH_ID}`,
         {
-          method: "DELETE",
+          method: "PATCH",
+          headers: {
+            "Content-Type": "application/json",
+          },
+          body: JSON.stringify({
+            warehouse_name: editWarehouseName.trim(),
+            location: editLocation.trim() || null,
+          }),
         }
       );
 
       if (!response.ok) {
-        const result = await response.json();
-        throw new Error(
-          result.detail || "Failed to delete warehouse."
-        );
+        const result = await response.json().catch(() => null);
+        throw new Error(errorDetail(result, "Failed to update warehouse."));
       }
 
+      const updatedWarehouse: Warehouse = await response.json();
+
       setWarehouses((previous) =>
-        previous.filter(
-          (item) => item.WH_ID !== warehouse.WH_ID
+        previous.map((warehouse) =>
+          warehouse.WH_ID === updatedWarehouse.WH_ID
+            ? updatedWarehouse
+            : warehouse
         )
       );
+
+      handleCancelEdit();
+      notify("Warehouse updated.");
     } catch (err) {
-      setError(
-        err instanceof Error
-          ? err.message
-          : "Something went wrong."
+      setFormError(
+        err instanceof Error ? err.message : "Something went wrong."
       );
+    } finally {
+      setSaving(false);
     }
+  }
+
+  // Delete Warehouse (called after the user confirms in the ConfirmDialog).
+  // Throws on failure so the dialog can show the error.
+  async function handleDeleteWarehouse(warehouse: Warehouse) {
+    const response = await apiFetch(`/warehouses/${warehouse.WH_ID}`, {
+      method: "DELETE",
+    });
+
+    if (!response.ok) {
+      const result = await response.json().catch(() => null);
+      throw new Error(errorDetail(result, "Failed to delete warehouse."));
+    }
+
+    setWarehouses((previous) =>
+      previous.filter((item) => item.WH_ID !== warehouse.WH_ID)
+    );
+    notify(`"${warehouse.Warehouse_Name}" deleted.`);
   }
 
   // Cancel Edit Warehouse
@@ -268,6 +344,7 @@ export default function WarehousesPage() {
     setSelectedWarehouse(null);
     setEditWarehouseName("");
     setEditLocation("");
+    setFormError("");
   }
 
   // Close Add Warehouse form
@@ -276,80 +353,165 @@ export default function WarehousesPage() {
     setWarehouseName("");
     setLocation("");
     setError("");
+    setFormError("");
   }
 
   // Filter Warehouse records
   const filteredWarehouses = warehouses.filter((warehouse) => {
     const search = searchTerm.toLowerCase().replace(/\s/g, "");
 
-    const warehouseName = warehouse.Warehouse_Name
-      .toLowerCase()
-      .replace(/\s/g, "");
+    const name = warehouse.Warehouse_Name.toLowerCase().replace(/\s/g, "");
 
     const warehouseLocation = (warehouse.Location || "")
       .toLowerCase()
       .replace(/\s/g, "");
 
-    return (
-      warehouseName.includes(search) ||
-      warehouseLocation.includes(search)
-    );
+    return name.includes(search) || warehouseLocation.includes(search);
   });
 
   // Filter Warehouse Stock records
-const filteredWarehouseStock = warehouseStock.filter((stock) => {
-const search = stockSearchTerm.toLowerCase().trim();
+  const filteredWarehouseStock = warehouseStock.filter((stock) => {
+    const search = stockSearchTerm.toLowerCase().trim();
 
-  const matchesSearch =
-    stock.item_name.toLowerCase().includes(search) ||
-    stock.sku.toLowerCase().includes(search);
+    const matchesSearch =
+      stock.item_name.toLowerCase().includes(search) ||
+      stock.sku.toLowerCase().includes(search);
 
-  const matchesWarehouse =
-    selectedStockWarehouse === "All" ||
-    String(stock.wh_id) === selectedStockWarehouse;
+    const matchesWarehouse =
+      selectedStockWarehouse === "All" ||
+      String(stock.wh_id) === selectedStockWarehouse;
 
-  const matchesItemType =
-    selectedItemType === "All" ||
-    stock.item_type === selectedItemType;
+    const matchesItemType =
+      selectedItemType === "All" || stock.item_type === selectedItemType;
 
-  const matchesStockStatus =
-    selectedStockStatus === "All" ||
-    stock.stock_status === selectedStockStatus;
+    const matchesStockStatus =
+      selectedStockStatus === "All" ||
+      stock.stock_status === selectedStockStatus;
 
-  return (
-    matchesSearch &&
-    matchesWarehouse &&
-    matchesItemType &&
-    matchesStockStatus
-  );
-});
+    return (
+      matchesSearch &&
+      matchesWarehouse &&
+      matchesItemType &&
+      matchesStockStatus
+    );
+  });
+
+  const activeFilterCount = [
+    selectedStockWarehouse,
+    selectedItemType,
+    selectedStockStatus,
+  ].filter((value) => value !== "All").length;
+
+  const editingStock =
+    editingStockId === null
+      ? undefined
+      : warehouseStock.find((s) => s.stock_id === editingStockId);
+
+  /* ---------- Table / card columns ---------- */
+  const warehouseColumns: Column<Warehouse>[] = [
+    {
+      header: "Warehouse",
+      primary: true,
+      cell: (w) => (
+        <span className="font-semibold">
+          {w.Warehouse_Name}
+          <Sub>ID {w.WH_ID}</Sub>
+        </span>
+      ),
+    },
+    {
+      header: "Actions",
+      action: true,
+      cell: (w) => (
+        <div className="flex gap-2 [&>button]:flex-1 md:[&>button]:flex-none">
+          <button
+            type="button"
+            onClick={() => handleEditClick(w)}
+            className={btnSecondary}
+          >
+            Edit
+          </button>
+          <button
+            type="button"
+            onClick={() => setWarehouseToDelete(w)}
+            className={btnDanger}
+          >
+            Delete
+          </button>
+        </div>
+      ),
+    },
+    {
+      header: "Location",
+      wide: true,
+      cell: (w) => w.Location || "—",
+    },
+  ];
+
+  const stockColumns: Column<WarehouseStock>[] = [
+    {
+      header: "Item",
+      primary: true,
+      cell: (s) => <ItemCell name={s.item_name} sku={s.sku} />,
+    },
+    {
+      header: "Actions",
+      action: true,
+      cell: (s) => (
+        <button
+          type="button"
+          onClick={() => handleOpenReorder(s)}
+          className={btnSecondary}
+        >
+          Edit
+        </button>
+      ),
+    },
+    { header: "Item Type", cell: (s) => s.item_type || "—" },
+    { header: "Warehouse", cell: (s) => s.warehouse_name },
+    {
+      header: "Quantity",
+      cell: (s) => <span className="font-semibold">{s.quantity_on_hand}</span>,
+    },
+    { header: "Reorder Level", cell: (s) => s.reorder_level },
+    {
+      header: "Status",
+      cell: (s) => (
+        <Badge tone={s.stock_status === "Low Stock" ? "red" : "green"}>
+          {s.stock_status}
+        </Badge>
+      ),
+    },
+  ];
 
   return (
     <DashboardLayout
       title="Warehouses"
       description="Manage your warehouse locations and storage areas."
     >
-      <div className="rounded-2xl border border-[#DCE7EA] bg-white p-6">
-
+      <div className="rounded-2xl border border-[#DCE7EA] bg-white p-4 sm:p-6">
         {/* Warehouse View Navigation */}
-        <div className="mb-5 flex flex-wrap gap-2">
+        <div
+          role="tablist"
+          className="mb-4 flex w-full gap-1 rounded-xl bg-[#F2F7F8] p-1 sm:inline-flex sm:w-auto"
+        >
           <button
             type="button"
+            role="tab"
+            aria-selected={activeView === "list"}
             onClick={() => {
               setActiveView("list");
               setError("");
             }}
-            className={`rounded-xl px-4 py-2.5 text-sm font-semibold transition ${
-              activeView === "list"
-                ? "bg-[#35636B] text-white"
-                : "border border-[#DCE7EA] bg-white text-[#3F595E] hover:bg-[#F2F7F8]"
-            }`}
+            className={tabCls(activeView === "list")}
           >
             Warehouse List
           </button>
 
           <button
             type="button"
+            role="tab"
+            aria-selected={activeView === "stock"}
             onClick={() => {
               setActiveView("stock");
               fetchWarehouseStock();
@@ -357,11 +519,7 @@ const search = stockSearchTerm.toLowerCase().trim();
               setShowEditForm(false);
               setError("");
             }}
-            className={`rounded-xl px-4 py-2.5 text-sm font-semibold transition ${
-              activeView === "stock"
-                ? "bg-[#35636B] text-white"
-                : "border border-[#DCE7EA] bg-white text-[#3F595E] hover:bg-[#F2F7F8]"
-            }`}
+            className={tabCls(activeView === "stock")}
           >
             Warehouse Stock
           </button>
@@ -370,16 +528,16 @@ const search = stockSearchTerm.toLowerCase().trim();
         {/* ================= WAREHOUSE LIST ================= */}
         {activeView === "list" && (
           <>
-            {/* Warehouse Header */}
-            <div className="mb-5 flex flex-wrap items-center justify-between gap-3">
-              <div>
-                <h2 className="text-lg font-bold text-[#172D32]">
-                  Warehouse List
-                </h2>
-                <p className="mt-1 text-sm text-[#3F595E]">
-                  View and manage registered warehouse locations.
-                </p>
-              </div>
+            {/* Search + Add on one row */}
+            <div className="mb-4 flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+              <input
+                type="text"
+                value={searchTerm}
+                onChange={(e) => setSearchTerm(e.target.value)}
+                placeholder="Search by warehouse name or location..."
+                aria-label="Search warehouses"
+                className={`${inputCls} sm:max-w-md`}
+              />
 
               <button
                 type="button"
@@ -388,533 +546,332 @@ const search = stockSearchTerm.toLowerCase().trim();
                   setSelectedWarehouse(null);
                   setShowForm(true);
                   setError("");
+                  setFormError("");
                 }}
-                className="rounded-xl bg-[#35636B] px-4 py-2.5 text-sm font-semibold text-white transition hover:bg-[#294F56]"
+                className={btnPrimary}
               >
                 + Add Warehouse
               </button>
             </div>
 
-
-            {/* Error Message */}
-            {error && (
-              <div className="mb-4 rounded-lg bg-red-50 p-3 text-sm text-red-600">
-                {error}
-              </div>
-            )}
-
-            {/* Add Warehouse Form */}
-            {showForm && (
-              <form
-                onSubmit={handleAddWarehouse}
-                className="mb-6 rounded-xl border border-[#DCE7EA] bg-[#F2F7F8] p-5"
-              >
-                <h3 className="mb-4 font-bold text-[#172D32]">
-                  Add New Warehouse
-                </h3>
-
-                <div className="grid gap-4 sm:grid-cols-2">
-                  <div>
-                    <label className="mb-2 block text-sm font-medium text-[#172D32]">
-                      Warehouse Name *
-                    </label>
-                    <input
-                      type="text"
-                      value={warehouseName}
-                      onChange={(e) => setWarehouseName(e.target.value)}
-                      placeholder="Enter warehouse name"
-                      required
-                      maxLength={255}
-                      className="w-full rounded-lg border border-[#DCE7EA] bg-white px-3 py-2.5 text-sm text-[#172D32] focus:border-[#35636B]"
-                    />
-                  </div>
-
-                  <div>
-                    <label className="mb-2 block text-sm font-medium text-[#172D32]">
-                      Location
-                    </label>
-                    <input
-                      type="text"
-                      value={location}
-                      onChange={(e) => setLocation(e.target.value)}
-                      placeholder="Enter warehouse location"
-                      className="w-full rounded-lg border border-[#DCE7EA] bg-white px-3 py-2.5 text-sm text-[#172D32] focus:border-[#35636B]"
-                    />
-                  </div>
-                </div>
-
-                <div className="mt-5 flex justify-end gap-2">
-                  <button
-                    type="button"
-                    onClick={handleCancelAdd}
-                    disabled={saving}
-                    className="rounded-lg border border-[#DCE7EA] bg-white px-4 py-2 text-sm font-medium text-[#3F595E] hover:bg-gray-50 disabled:opacity-50"
-                  >
-                    Cancel
-                  </button>
-
-                  <button
-                    type="submit"
-                    disabled={saving || !warehouseName.trim()}
-                    className="rounded-lg bg-[#35636B] px-4 py-2 text-sm font-semibold text-white hover:bg-[#294F56] disabled:opacity-50"
-                  >
-                    {saving ? "Saving..." : "Save Warehouse"}
-                  </button>
-                </div>
-              </form>
-            )}
-
-            {/* Edit Warehouse Form */}
-            {showEditForm && selectedWarehouse && (
-              <form
-                onSubmit={async (e) => {
-                  e.preventDefault();
-
-                  if (!selectedWarehouse || !editWarehouseName.trim()) {
-                    return;
-                  }
-
-                  try {
-                    setSaving(true);
-                    setError("");
-
-                    const response = await apiFetch(
-                      `/warehouses/${selectedWarehouse.WH_ID}`,
-                      {
-                        method: "PATCH",
-                        headers: {
-                          "Content-Type": "application/json",
-                        },
-                        body: JSON.stringify({
-                          warehouse_name: editWarehouseName.trim(),
-                          location: editLocation.trim() || null,
-                        }),
-                      }
-                    );
-
-                    if (!response.ok) {
-                      const result = await response.json();
-                      throw new Error(
-                        result.detail || "Failed to update warehouse."
-                      );
-                    }
-
-                    const updatedWarehouse: Warehouse =
-                      await response.json();
-
-                    setWarehouses((previous) =>
-                      previous.map((warehouse) =>
-                        warehouse.WH_ID === updatedWarehouse.WH_ID
-                          ? updatedWarehouse
-                          : warehouse
-                      )
-                    );
-
-                    handleCancelEdit();
-                  } catch (err) {
-                    setError(
-                      err instanceof Error
-                        ? err.message
-                        : "Something went wrong."
-                    );
-                  } finally {
-                    setSaving(false);
-                  }
-                }}
-                className="mb-6 rounded-xl border border-[#DCE7EA] bg-[#F2F7F8] p-5"
-              >
-                <h3 className="mb-4 font-bold text-[#172D32]">
-                  Edit Warehouse
-                </h3>
-
-                <p className="mb-4 text-xs text-[#3F595E]">
-                  Warehouse ID: {selectedWarehouse.WH_ID}
-                </p>
-
-                <div className="grid gap-4 sm:grid-cols-2">
-                  <div>
-                    <label className="mb-2 block text-sm font-medium text-[#172D32]">
-                      Warehouse Name *
-                    </label>
-                    <input
-                      type="text"
-                      value={editWarehouseName}
-                      onChange={(e) =>
-                        setEditWarehouseName(e.target.value)
-                      }
-                      placeholder="Enter warehouse name"
-                      required
-                      maxLength={255}
-                      className="w-full rounded-lg border border-[#DCE7EA] bg-white px-3 py-2.5 text-sm text-[#172D32] focus:border-[#35636B]"
-                    />
-                  </div>
-
-                  <div>
-                    <label className="mb-2 block text-sm font-medium text-[#172D32]">
-                      Location
-                    </label>
-                    <input
-                      type="text"
-                      value={editLocation}
-                      onChange={(e) =>
-                        setEditLocation(e.target.value)
-                      }
-                      placeholder="Enter warehouse location"
-                      className="w-full rounded-lg border border-[#DCE7EA] bg-white px-3 py-2.5 text-sm text-[#172D32] focus:border-[#35636B]"
-                    />
-                  </div>
-                </div>
-
-                <div className="mt-5 flex justify-end gap-2">
-                  <button
-                    type="button"
-                    onClick={handleCancelEdit}
-                    disabled={saving}
-                    className="rounded-lg border border-[#DCE7EA] bg-white px-4 py-2 text-sm font-medium text-[#3F595E] hover:bg-gray-50 disabled:opacity-50"
-                  >
-                    Cancel
-                  </button>
-
-                  <button
-                    type="submit"
-                    disabled={saving || !editWarehouseName.trim()}
-                    className="rounded-lg bg-[#35636B] px-4 py-2 text-sm font-semibold text-white hover:bg-[#294F56] disabled:opacity-50"
-                  >
-                    {saving ? "Updating..." : "Save Changes"}
-                  </button>
-                </div>
-              </form>
-            )}
-
-            {/* Search Warehouse */}
-            <div className="mb-5">
-              <input
-                type="text"
-                value={searchTerm}
-                onChange={(e) => setSearchTerm(e.target.value)}
-                placeholder="Search by warehouse name or location..."
-                className="w-full rounded-xl border border-[#DCE7EA] bg-white px-4 py-3 text-sm text-[#172D32] outline-none focus:border-[#35636B] sm:max-w-md"
-              />
-            </div>
-
-            {/* Warehouse Table */}
-            {loading ? (
-              <p className="text-sm text-[#3F595E]">
-                Loading warehouses...
-              </p>
-            ) : filteredWarehouses.length === 0 ? (
-              <p className="text-sm text-[#3F595E]">
-                {searchTerm.trim()
+            <DataList
+              rows={filteredWarehouses}
+              columns={warehouseColumns}
+              rowKey={(w) => w.WH_ID}
+              loading={loading}
+              error={error}
+              emptyText={
+                searchTerm.trim()
                   ? "No matching warehouses found."
-                  : "No warehouse records found."}
-              </p>
-            ) : (
-              <div className="overflow-x-auto">
-                <table className="w-full table-fixed text-left text-sm">
-                  <thead>
-                    <tr className="border-b border-[#DCE7EA] bg-[#F2F7F8] text-[#263D42] font-bold">
-                      <th className="w-[22%] px-4 py-3">
-                        Warehouse ID
-                      </th>
-                      <th className="w-[28%] px-4 py-3">
-                        Warehouse Name
-                      </th>
-                      <th className="w-[25%] px-4 py-3">
-                        Location
-                      </th>
-                      <th className="w-[25%] px-4 py-3">
-                        Actions
-                      </th>
-                    </tr>
-                  </thead>
-
-                  <tbody>
-                    {filteredWarehouses.map((warehouse) => (
-                      <tr
-                        key={warehouse.WH_ID}
-                        className="border-b border-[#DCE7EA] last:border-0"
-                      >
-                        <td className="px-4 py-4 text-[#3F595E]">
-                          {warehouse.WH_ID}
-                        </td>
-
-                        <td className="px-4 py-4 font-medium text-[#172D32]">
-                          {warehouse.Warehouse_Name}
-                        </td>
-
-                        <td className="px-4 py-4 text-[#3F595E]">
-                          {warehouse.Location || "—"}
-                        </td>
-
-                        <td className="px-4 py-4">
-                          <div className="flex flex-wrap items-center gap-2">
-                            <button
-                              type="button"
-                              onClick={() => handleEditClick(warehouse)}
-                              className="rounded-lg border border-[#DCE7EA] px-3 py-1.5 text-xs font-semibold text-[#35636B] hover:bg-[#F2F7F8]"
-                            >
-                              Edit
-                            </button>
-
-                            <button
-                              type="button"
-                              onClick={() => handleDeleteWarehouse(warehouse)}
-                              className="rounded-lg border border-red-200 px-3 py-1.5 text-xs font-semibold text-red-600 hover:bg-red-50"
-                            >
-                              Delete
-                            </button>
-                          </div>
-                        </td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
-            )}
+                  : "No warehouse records found."
+              }
+              actionPosition="start"
+            />
           </>
         )}
 
         {/* ================= WAREHOUSE STOCK ================= */}
-        
-{activeView === "stock" && (
-  <div>
-    {/* Warehouse Stock Header */}
-    <div className="mb-5">
-      <h2 className="text-lg font-bold text-[#172D32]">
-        Warehouse Stock
-      </h2>
-      <p className="mt-1 text-sm text-[#3F595E]">
-        View the quantity of items stored in each warehouse.
-      </p>
-    </div>
+        {activeView === "stock" && (
+          <div>
+            {/* Search (+ Filters toggle on phones) */}
+            <div className="mb-3 flex gap-2">
+              <input
+                type="text"
+                value={stockSearchTerm}
+                onChange={(e) => setStockSearchTerm(e.target.value)}
+                placeholder="Search by item name or SKU..."
+                aria-label="Search stock by item name or SKU"
+                className={`${inputCls} flex-1`}
+              />
+              <button
+                type="button"
+                onClick={() => setShowFilters((v) => !v)}
+                aria-expanded={showFilters}
+                className={`${btnSecondary} md:hidden`}
+              >
+                Filters{activeFilterCount > 0 ? ` (${activeFilterCount})` : ""}
+              </button>
+            </div>
 
-    {/* Warehouse Stock Search and Filters */}
-    <div className="mb-5 grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
-      {/* Search Bar */}
-      <div className="sm:col-span-2">
-        <label className="mb-2 block text-sm font-medium text-[#172D32]">
-          Search Item
-        </label>
-        <input
-          type="text"
-          value={stockSearchTerm}
-          onChange={(e) => setStockSearchTerm(e.target.value)}
-          placeholder="Search by item name or SKU..."
-          className="w-full rounded-xl border border-[#DCE7EA] bg-white px-4 py-3 text-sm text-[#172D32] placeholder:text-[#687D82] outline-none focus:border-[#35636B]"
-        />
-      </div>
-
-      {/* Warehouse Filter */}
-      <div>
-        <label className="mb-2 block text-sm font-medium text-[#172D32]">
-          Warehouse
-        </label>
-        <select
-          value={selectedStockWarehouse}
-          onChange={(e) => setSelectedStockWarehouse(e.target.value)}
-          className="w-full rounded-xl border border-[#DCE7EA] bg-white px-3 py-3 text-sm text-[#172D32] outline-none focus:border-[#35636B]"
-        >
-          <option value="All">All Warehouses</option>
-          {warehouses.map((warehouse) => (
-            <option
-              key={warehouse.WH_ID}
-              value={String(warehouse.WH_ID)}
+            {/* Filters: always visible on desktop, collapsible on phones */}
+            <div
+              className={`${
+                showFilters ? "grid" : "hidden"
+              } mb-4 gap-3 sm:grid-cols-3 md:grid md:grid-cols-[1fr_1fr_1fr_auto] md:items-end`}
             >
-              {warehouse.Warehouse_Name}
-            </option>
-          ))}
-        </select>
-      </div>
+              <Field label="Warehouse">
+                <select
+                  value={selectedStockWarehouse}
+                  onChange={(e) => setSelectedStockWarehouse(e.target.value)}
+                  className={inputCls}
+                >
+                  <option value="All">All Warehouses</option>
+                  {warehouses.map((warehouse) => (
+                    <option
+                      key={warehouse.WH_ID}
+                      value={String(warehouse.WH_ID)}
+                    >
+                      {warehouse.Warehouse_Name}
+                    </option>
+                  ))}
+                </select>
+              </Field>
 
-      {/* Item Type Filter */}
-      <div>
-        <label className="mb-2 block text-sm font-medium text-[#172D32]">
-          Item Type
-        </label>
-        <select
-          value={selectedItemType}
-          onChange={(e) => setSelectedItemType(e.target.value)}
-          className="w-full rounded-xl border border-[#DCE7EA] bg-white px-3 py-3 text-sm text-[#172D32] outline-none focus:border-[#35636B]"
-        >
-          <option value="All">All Types</option>
-          <option value="Raw">Raw Materials</option>
-          <option value="Finished">Finished Goods</option>
-        </select>
-      </div>
+              <Field label="Item Type">
+                <select
+                  value={selectedItemType}
+                  onChange={(e) => setSelectedItemType(e.target.value)}
+                  className={inputCls}
+                >
+                  <option value="All">All Types</option>
+                  <option value="Raw">Raw Materials</option>
+                  <option value="Finished">Finished Goods</option>
+                </select>
+              </Field>
 
-      {/* Stock Status Filter */}
-      <div>
-        <label className="mb-2 block text-sm font-medium text-[#172D32]">
-          Stock Status
-        </label>
-        <select
-          value={selectedStockStatus}
-          onChange={(e) => setSelectedStockStatus(e.target.value)}
-          className="w-full rounded-xl border border-[#DCE7EA] bg-white px-3 py-3 text-sm text-[#172D32] outline-none focus:border-[#35636B]"
-        >
-          <option value="All">All Status</option>
-          <option value="Normal">Normal</option>
-          <option value="Low Stock">Low Stock</option>
-        </select>
-      </div>
+              <Field label="Stock Status">
+                <select
+                  value={selectedStockStatus}
+                  onChange={(e) => setSelectedStockStatus(e.target.value)}
+                  className={inputCls}
+                >
+                  <option value="All">All Status</option>
+                  <option value="Normal">Normal</option>
+                  <option value="Low Stock">Low Stock</option>
+                </select>
+              </Field>
 
-      {/* Reset Filters */}
-      <div className="flex items-end">
-        <button
-          type="button"
-          onClick={() => {
-            setStockSearchTerm("");
-            setSelectedStockWarehouse("All");
-            setSelectedItemType("All");
-            setSelectedStockStatus("All");
-          }}
-          className="w-full rounded-xl border border-[#35636B] bg-white px-4 py-3 text-sm font-semibold text-[#172D32] hover:bg-[#F2F7F8]"
-        >
-          Reset Filters
-        </button>
-      </div>
-    </div>
+              <button
+                type="button"
+                onClick={() => {
+                  setStockSearchTerm("");
+                  setSelectedStockWarehouse("All");
+                  setSelectedItemType("All");
+                  setSelectedStockStatus("All");
+                }}
+                className={`${btnSecondary} w-full md:w-auto`}
+              >
+                Reset Filters
+              </button>
+            </div>
 
-    {/* Error Message */}
-
-            {stockError && (
-              <div className="mb-4 rounded-lg bg-red-50 p-3 text-sm text-red-600">
-                {stockError}
-              </div>
-            )}
-
-            {/* Loading and Stock Table */}
-{stockLoading ? (
-  <p className="text-sm text-[#3F595E]">
-    Loading warehouse stock...
-  </p>
-) : warehouseStock.length === 0 ? (
-  <p className="text-sm text-[#3F595E]">
-    No warehouse stock records found.
-  </p>
-) : filteredWarehouseStock.length === 0 ? (
-  <p className="rounded-xl border border-dashed border-[#DCE7EA] bg-[#F2F7F8] p-6 text-center text-sm font-medium text-[#172D32]">
-    No matching stock records found. Try changing your search or filters.
-  </p>
-) : (
-  <div className="overflow-x-auto"> 
-                <table className="w-full text-left text-sm text-[#172D32]">
-                  <thead>
-                    <tr className="border-b border-[#DCE7EA] bg-[#F2F7F8] text-[#263D42] font-bold">
-                      <th className="px-4 py-3">SKU</th>
-                      <th className="px-4 py-3">Item Name</th>
-                      <th className="px-4 py-3">Item Type</th>
-                      <th className="px-4 py-3">Warehouse</th>
-                      <th className="px-4 py-3">Quantity</th>
-                      <th className="px-4 py-3">Reorder Level</th>
-                      <th className="px-4 py-3">Status</th>
-                      <th className="px-4 py-3">Actions</th>
-                    </tr>
-                  </thead>
-
-                  <tbody>
-                    {filteredWarehouseStock.map((stock) => (
-                      <tr
-                        key={stock.stock_id}
-                        className="border-b border-[#DCE7EA] text-[#172D32] hover:bg-[#F7FAFA]"
-                      >
-                        <td className="px-4 py-4">{stock.sku}</td>
-
-                        <td className="px-4 py-4">{stock.item_name}</td>
-
-                        <td className="px-4 py-4">
-                          {stock.item_type || "—"}
-                        </td>
-
-                        <td className="px-4 py-4">
-                          {stock.warehouse_name}
-                        </td>
-
-                        <td className="px-4 py-4">
-                          {stock.quantity_on_hand}
-                        </td>
-
-                        <td className="px-4 py-4">
-                          {stock.reorder_level}
-                        </td>
-
-                        {/* Status */}
-                        <td className="px-4 py-4">
-                          <span
-                            className={
-                              stock.stock_status === "Low Stock"
-                                ? "rounded-full bg-red-50 px-3 py-1 text-xs font-semibold text-red-600"
-                                : "rounded-full bg-green-50 px-3 py-1 text-xs font-semibold text-green-700"
-                            }
-                          >
-                            {stock.stock_status}
-                          </span>
-                        </td>
-
-                        {/* Actions */}
-                        <td className="px-4 py-4">
-                          {editingStockId === stock.stock_id ? (
-                            <div className="flex flex-wrap items-center gap-2">
-                              <input
-                                type="number"
-                                min="0"
-                                step="1"
-                                value={editReorderLevel}
-                                onChange={(e) =>
-                                  setEditReorderLevel(e.target.value)
-                                }
-                                className="w-24 rounded-lg border border-[#DCE7EA] px-2 py-1.5 text-sm text-[#172D32] placeholder:text-[#687D82] outline-none focus:border-[#35636B]"
-                              />
-
-                              <button
-                                type="button"
-                                onClick={() =>
-                                  handleUpdateReorderLevel(stock.stock_id)
-                                }
-                                disabled={savingReorderLevel}
-                                className="rounded-lg bg-[#35636B] px-3 py-1.5 text-xs font-semibold text-white hover:bg-[#294F56] disabled:opacity-50"
-                              >
-                                {savingReorderLevel ? "Saving..." : "Save"}
-                              </button>
-
-                              <button
-                                type="button"
-                                onClick={() => {
-                                  setEditingStockId(null);
-                                  setEditReorderLevel("");
-                                  setStockError("");
-                                }}
-                                disabled={savingReorderLevel}
-                                className="rounded-lg border border-[#DCE7EA] px-3 py-1.5 text-xs font-semibold text-[#3F595E] hover:bg-[#F2F7F8] disabled:opacity-50"
-                              >
-                                Cancel
-                              </button>
-                            </div>
-                          ) : (
-                            <button
-                              type="button"
-                              onClick={() => {
-                                setEditingStockId(stock.stock_id);
-                                setEditReorderLevel(
-                                  String(stock.reorder_level)
-                                );
-                                setStockError("");
-                              }}
-                              className="rounded-lg border border-[#DCE7EA] px-3 py-1.5 text-xs font-semibold text-[#35636B] hover:bg-[#F2F7F8]"
-                            >
-                              Edit
-                            </button>
-                          )}
-                        </td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
-            )}
+            <DataList
+              rows={filteredWarehouseStock}
+              columns={stockColumns}
+              rowKey={(s) => s.stock_id}
+              loading={stockLoading}
+              error={stockError}
+              emptyText={
+                warehouseStock.length === 0
+                  ? "No warehouse stock records found."
+                  : "No matching stock records found. Try changing your search or filters."
+              }
+              actionPosition="start"
+            />
           </div>
         )}
       </div>
+
+      {/* ================= POP-UPS ================= */}
+
+      {/* Add Warehouse */}
+      {showForm && (
+        <Modal
+          title="Add Warehouse"
+          subtitle="Register a new warehouse location."
+          onClose={() => {
+            if (!saving) handleCancelAdd();
+          }}
+          footer={
+            <>
+              <button
+                type="button"
+                onClick={handleCancelAdd}
+                disabled={saving}
+                className={btnSecondary}
+              >
+                Cancel
+              </button>
+              <button
+                type="submit"
+                form="add-warehouse-form"
+                disabled={saving || !warehouseName.trim()}
+                className={btnPrimary}
+              >
+                {saving ? "Saving..." : "Save Warehouse"}
+              </button>
+            </>
+          }
+        >
+          <form
+            id="add-warehouse-form"
+            onSubmit={handleAddWarehouse}
+            className="space-y-4"
+          >
+            <Field label="Warehouse Name *">
+              <input
+                type="text"
+                value={warehouseName}
+                onChange={(e) => setWarehouseName(e.target.value)}
+                placeholder="Enter warehouse name"
+                required
+                maxLength={255}
+                className={inputCls}
+              />
+            </Field>
+
+            <Field label="Location">
+              <input
+                type="text"
+                value={location}
+                onChange={(e) => setLocation(e.target.value)}
+                placeholder="Enter warehouse location"
+                className={inputCls}
+              />
+            </Field>
+
+            {formError && <FormError>{formError}</FormError>}
+          </form>
+        </Modal>
+      )}
+
+      {/* Edit Warehouse */}
+      {showEditForm && selectedWarehouse && (
+        <Modal
+          title="Edit Warehouse"
+          subtitle={`Warehouse ID: ${selectedWarehouse.WH_ID}`}
+          onClose={() => {
+            if (!saving) handleCancelEdit();
+          }}
+          footer={
+            <>
+              <button
+                type="button"
+                onClick={handleCancelEdit}
+                disabled={saving}
+                className={btnSecondary}
+              >
+                Cancel
+              </button>
+              <button
+                type="submit"
+                form="edit-warehouse-form"
+                disabled={saving || !editWarehouseName.trim()}
+                className={btnPrimary}
+              >
+                {saving ? "Updating..." : "Save Changes"}
+              </button>
+            </>
+          }
+        >
+          <form
+            id="edit-warehouse-form"
+            onSubmit={handleUpdateWarehouse}
+            className="space-y-4"
+          >
+            <Field label="Warehouse Name *">
+              <input
+                type="text"
+                value={editWarehouseName}
+                onChange={(e) => setEditWarehouseName(e.target.value)}
+                placeholder="Enter warehouse name"
+                required
+                maxLength={255}
+                className={inputCls}
+              />
+            </Field>
+
+            <Field label="Location">
+              <input
+                type="text"
+                value={editLocation}
+                onChange={(e) => setEditLocation(e.target.value)}
+                placeholder="Enter warehouse location"
+                className={inputCls}
+              />
+            </Field>
+
+            {formError && <FormError>{formError}</FormError>}
+          </form>
+        </Modal>
+      )}
+
+      {/* Edit Reorder Level */}
+      {editingStockId !== null && editingStock && (
+        <Modal
+          size="sm"
+          title="Edit Reorder Level"
+          subtitle={`${editingStock.item_name} (${editingStock.sku})`}
+          onClose={() => {
+            if (!savingReorderLevel) handleCancelReorder();
+          }}
+          footer={
+            <>
+              <button
+                type="button"
+                onClick={handleCancelReorder}
+                disabled={savingReorderLevel}
+                className={btnSecondary}
+              >
+                Cancel
+              </button>
+              <button
+                type="submit"
+                form="reorder-level-form"
+                disabled={savingReorderLevel}
+                className={btnPrimary}
+              >
+                {savingReorderLevel ? "Saving..." : "Save"}
+              </button>
+            </>
+          }
+        >
+          <form
+            id="reorder-level-form"
+            onSubmit={(e) => {
+              e.preventDefault();
+              handleUpdateReorderLevel(editingStock.stock_id);
+            }}
+            className="space-y-4"
+          >
+            <div className="grid grid-cols-2 gap-4 rounded-xl bg-[#F2F7F8] p-4">
+              <Info label="Warehouse">{editingStock.warehouse_name}</Info>
+              <Info label="Quantity on hand">
+                {editingStock.quantity_on_hand}
+              </Info>
+            </div>
+
+            <Field label="Reorder Level" hint="Enter a whole number (0 or higher).">
+              <input
+                type="number"
+                min="0"
+                step="1"
+                value={editReorderLevel}
+                onChange={(e) => setEditReorderLevel(e.target.value)}
+                className={inputCls}
+              />
+            </Field>
+
+            {reorderError && <FormError>{reorderError}</FormError>}
+          </form>
+        </Modal>
+      )}
+
+      {/* Delete confirmation */}
+      {warehouseToDelete && (
+        <ConfirmDialog
+          title="Delete Warehouse"
+          message={`Are you sure you want to delete "${warehouseToDelete.Warehouse_Name}"?`}
+          confirmLabel="Delete"
+          onCancel={() => setWarehouseToDelete(null)}
+          onConfirm={async () => {
+            await handleDeleteWarehouse(warehouseToDelete);
+            setWarehouseToDelete(null);
+          }}
+        />
+      )}
+
+      <Toast toast={toast} />
     </DashboardLayout>
   );
 }

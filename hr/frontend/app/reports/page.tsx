@@ -2,6 +2,7 @@
 
 import { useEffect, useState } from "react";
 import HRISSidebar from "@/components/HRISSidebar";
+import { getUser } from "@/components/AuthGate";
 import "./reports.css";
 
 const API = process.env.NEXT_PUBLIC_API_URL!;
@@ -60,7 +61,34 @@ export default function ReportsPage() {
   const [loading, setLoading] = useState(true);
   const [currentDate, setCurrentDate] = useState("");
 
+  // =========================
+  // RBAC
+  // =========================
+
+  const [hasAccess, setHasAccess] = useState(false);
+  const [checkingAccess, setCheckingAccess] = useState(true);
+
   useEffect(() => {
+    const user = getUser();
+
+    if (
+      user?.role === "SuperAdmin" ||
+      (
+        user?.department === "HR" &&
+        (user?.role === "Admin" || user?.role === "Staff")
+      )
+    ) {
+      setHasAccess(true);
+    }
+
+    setCheckingAccess(false);
+  }, []);
+
+  useEffect(() => {
+    if (!hasAccess) {
+      return;
+    }
+
     setCurrentDate(
       new Date().toLocaleDateString("en-PH", {
         weekday: "long",
@@ -71,7 +99,7 @@ export default function ReportsPage() {
     );
 
     fetchReports();
-  }, []);
+  }, [hasAccess]);
 
   const fetchReports = async () => {
     try {
@@ -119,6 +147,284 @@ export default function ReportsPage() {
     } finally {
       setLoading(false);
     }
+  };
+
+  // =========================
+  // ACCESS CHECKING
+  // =========================
+
+  if (checkingAccess) {
+    return null;
+  }
+
+  if (!hasAccess) {
+    return (
+      <div
+        style={{
+          minHeight: "100vh",
+          display: "flex",
+          alignItems: "center",
+          justifyContent: "center",
+          backgroundColor: "#668d98",
+          fontFamily: "Inter, system-ui, sans-serif",
+        }}
+      >
+        <div
+          style={{
+            backgroundColor: "#ffffff",
+            color: "#24363b",
+            borderRadius: "1.2vw",
+            padding: "2vw",
+            textAlign: "center",
+          }}
+        >
+          <h2
+            style={{
+              margin: "0 0 0.6vw",
+              color: "#365f68",
+              fontSize: "1.3vw",
+            }}
+          >
+            No access
+          </h2>
+
+          <p
+            style={{
+              margin: "0 0 1.2vw",
+              fontSize: "0.95vw",
+            }}
+          >
+            Your account doesn't have access to HR Reports.
+          </p>
+
+          <button
+            type="button"
+            onClick={() => {
+              window.location.href = "/employee-dashboard";
+            }}
+            style={{
+              border: "none",
+              cursor: "pointer",
+              padding: "0.6vw 1.6vw",
+              borderRadius: "99vw",
+              fontSize: "0.9vw",
+              fontWeight: 600,
+              backgroundColor: "#365f68",
+              color: "#ffffff",
+            }}
+          >
+            Back to Dashboard
+          </button>
+        </div>
+      </div>
+    );
+  }
+
+  /* =========================
+     CSV EXPORT HELPERS
+  ========================= */
+
+  const escapeCSV = (value: unknown) => {
+    if (value === null || value === undefined) {
+      return "";
+    }
+
+    const text = String(value);
+
+    if (
+      text.includes(",") ||
+      text.includes('"') ||
+      text.includes("\n")
+    ) {
+      return `"${text.replace(/"/g, '""')}"`;
+    }
+
+    return text;
+  };
+
+  const downloadCSV = (
+    filename: string,
+    headers: string[],
+    rows: unknown[][]
+  ) => {
+    const csvRows = [
+      headers.map(escapeCSV).join(","),
+      ...rows.map((row) =>
+        row.map(escapeCSV).join(",")
+      ),
+    ];
+
+    const csvContent = csvRows.join("\n");
+
+    const blob = new Blob(
+      [csvContent],
+      {
+        type: "text/csv;charset=utf-8;",
+      }
+    );
+
+    const url = URL.createObjectURL(blob);
+
+    const link = document.createElement("a");
+
+    link.href = url;
+    link.download = filename;
+
+    document.body.appendChild(link);
+    link.click();
+
+    document.body.removeChild(link);
+
+    URL.revokeObjectURL(url);
+  };
+
+  /* =========================
+     EXPORT EMPLOYEE REPORT
+  ========================= */
+
+  const exportEmployees = () => {
+    const headers = [
+      "Employee ID",
+      "First Name",
+      "Last Name",
+      "Employment Status",
+    ];
+
+    const rows = employees.map((employee) => [
+      employee.employee_id,
+      employee.first_name,
+      employee.last_name,
+      employee.employment_status || "",
+    ]);
+
+    downloadCSV(
+      "employee-report.csv",
+      headers,
+      rows
+    );
+  };
+
+  /* =========================
+     EXPORT ATTENDANCE REPORT
+  ========================= */
+
+  const exportAttendance = () => {
+    const headers = [
+      "Attendance ID",
+      "Employee ID",
+      "Employee Name",
+      "Date",
+      "Time In",
+      "Time Out",
+      "Status",
+    ];
+
+    const rows = attendance.map((record) => [
+      record.attendance_id,
+      record.employee_id,
+      record.employee_name || "",
+      record.date,
+      record.time_in || "",
+      record.time_out || "",
+      record.status,
+    ]);
+
+    downloadCSV(
+      "attendance-report.csv",
+      headers,
+      rows
+    );
+  };
+
+  /* =========================
+     EXPORT LEAVE REPORT
+  ========================= */
+
+  const exportLeave = () => {
+    const headers = [
+      "Leave ID",
+      "Employee ID",
+      "Employee Name",
+      "Leave Type",
+      "Start Date",
+      "End Date",
+      "Reason",
+      "Status",
+    ];
+
+    const rows = leaveRecords.map((record) => [
+      record.leave_id,
+      record.employee_id,
+      record.employee_name || "",
+      record.leave_type,
+      record.start_date,
+      record.end_date,
+      record.reason,
+      record.status,
+    ]);
+
+    downloadCSV(
+      "leave-report.csv",
+      headers,
+      rows
+    );
+  };
+
+  /* =========================
+     EXPORT PAYROLL REPORT
+  ========================= */
+
+  const exportPayroll = () => {
+    const headers = [
+      "Payroll ID",
+      "Employee ID",
+      "Employee Name",
+      "Basic Salary",
+      "Pay Period",
+      "Overtime",
+      "Gross Salary",
+      "SSS",
+      "PhilHealth",
+      "Pag-IBIG",
+      "Deductions",
+      "Net Salary",
+      "Payroll Status",
+      "Payment Date",
+    ];
+
+    const rows = payroll.map((record) => [
+      record.payroll_id,
+      record.employee_id,
+      record.employee_name,
+      record.basic_salary,
+      record.pay_period,
+      record.overtime,
+      record.gross_salary,
+      record.sss,
+      record.philhealth,
+      record.pag_ibig,
+      record.deductions,
+      record.net_salary,
+      record.payroll_status,
+      record.payment_date || "",
+    ]);
+
+    downloadCSV(
+      "payroll-report.csv",
+      headers,
+      rows
+    );
+  };
+
+  /* =========================
+     EXPORT ALL REPORTS
+  ========================= */
+
+  const exportAllReports = () => {
+    exportEmployees();
+    exportAttendance();
+    exportLeave();
+    exportPayroll();
   };
 
   /* =========================
@@ -288,6 +594,83 @@ export default function ReportsPage() {
         ) : (
 
           <>
+
+            {/* =========================
+                EXPORT / DOWNLOAD REPORTS
+            ========================= */}
+
+            <div className="record-card">
+
+              <div className="record-header">
+
+                <div>
+
+                  <h2>
+                    Export / Download Reports
+                  </h2>
+
+                  <p>
+                    Download HR reports as CSV
+                    files for viewing in Excel
+                    or other spreadsheet programs.
+                  </p>
+
+                </div>
+
+                <button
+                  type="button"
+                  className="view-button"
+                  onClick={exportAllReports}
+                >
+                  Download All
+                </button>
+
+              </div>
+
+              <div
+                style={{
+                  display: "flex",
+                  flexWrap: "wrap",
+                  gap: "0.7vw",
+                  padding: "0 1.5vw 1.5vw",
+                }}
+              >
+
+                <button
+                  type="button"
+                  className="view-button"
+                  onClick={exportEmployees}
+                >
+                  Employee Report
+                </button>
+
+                <button
+                  type="button"
+                  className="view-button"
+                  onClick={exportAttendance}
+                >
+                  Attendance Report
+                </button>
+
+                <button
+                  type="button"
+                  className="view-button"
+                  onClick={exportLeave}
+                >
+                  Leave Report
+                </button>
+
+                <button
+                  type="button"
+                  className="view-button"
+                  onClick={exportPayroll}
+                >
+                  Payroll Report
+                </button>
+
+              </div>
+
+            </div>
 
             {/* =========================
                 EMPLOYEE SUMMARY

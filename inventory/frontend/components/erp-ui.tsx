@@ -19,6 +19,23 @@ const btnBase =
 export const btnPrimary = `${btnBase} bg-[#365f68] text-white hover:bg-[#24363B]`;
 export const btnSuccess = `${btnBase} bg-green-700 text-white hover:bg-green-800`;
 export const btnSecondary = `${btnBase} border border-[#B9CDD2] bg-white text-[#365f68] hover:bg-[#F2F7F8]`;
+export const btnDanger = `${btnBase} border border-red-200 bg-red-50 text-red-700 hover:bg-red-100`;
+
+/* ---------- Small shared helpers (same ones every page needs) ---------- */
+export const peso = (v: number | string) =>
+  `₱${Number(v).toLocaleString(undefined, { maximumFractionDigits: 2 })}`;
+
+/** FastAPI sends `detail` as text, or as a list for validation errors. Always return readable text. */
+export function errorDetail(data: unknown, fallback: string): string {
+  const detail = (data as { detail?: unknown } | null)?.detail;
+  if (typeof detail === "string") return detail;
+  if (Array.isArray(detail) && detail.length > 0) {
+    const first = detail[0] as { msg?: string; loc?: unknown[] };
+    const field = Array.isArray(first?.loc) ? String(first.loc[first.loc.length - 1]) : "";
+    if (first?.msg) return field ? `${field}: ${first.msg}` : first.msg;
+  }
+  return fallback;
+}
 
 /* ---------- Data loading (replaces 12 near-identical useEffects) ---------- */
 export function useApiList<T>(path: string, failMessage: string) {
@@ -249,6 +266,19 @@ export function Toast({ toast }: { toast: ToastState }) {
   );
 }
 
+/* ---------- Two-line cell: bold name + small grey line ---------- */
+export function Sub({ children }: { children: ReactNode }) {
+  return <span className="block text-[13px] font-normal text-[#4A656B]">{children}</span>;
+}
+export function ItemCell({ name, sku }: { name: string; sku: string }) {
+  return (
+    <span className="font-semibold">
+      {name}
+      <Sub>{sku}</Sub>
+    </span>
+  );
+}
+
 /* ---------- Form helpers ---------- */
 export function Field({
   label,
@@ -305,6 +335,7 @@ export function DataList<T>({
   error,
   emptyText,
   pageSize = 5,
+  actionPosition = "start",
 }: {
   rows: T[];
   columns: Column<T>[];
@@ -313,6 +344,8 @@ export function DataList<T>({
   error?: string;
   emptyText: string;
   pageSize?: number;
+  /** "start": Action column sits right after the first column (desktop). "end": far right. */
+  actionPosition?: "start" | "end";
 }) {
   const pg = usePagination(rows, pageSize);
 
@@ -323,6 +356,11 @@ export function DataList<T>({
   const primary = columns.find((c) => c.primary);
   const actions = columns.filter((c) => c.action);
   const rest = columns.filter((c) => !c.primary && !c.action);
+  const desktopColumns =
+    actionPosition === "start" && primary
+      ? [primary, ...actions, ...rest]
+      : columns;
+  const actionAlign = actionPosition === "end" ? "text-right" : "";
 
   return (
     <div>
@@ -331,10 +369,10 @@ export function DataList<T>({
         <table className="w-full text-left text-sm">
           <thead className="bg-[#F2F7F8] text-[#2B4D55]">
             <tr>
-              {columns.map((c, i) => (
+              {desktopColumns.map((c, i) => (
                 <th
                   key={i}
-                  className={`whitespace-nowrap px-4 py-3 font-semibold ${c.action ? "text-right" : ""}`}
+                  className={`whitespace-nowrap px-4 py-3 font-semibold ${c.action ? actionAlign : ""}`}
                 >
                   {c.header}
                 </th>
@@ -344,10 +382,11 @@ export function DataList<T>({
           <tbody>
             {pg.pageItems.map((row) => (
               <tr key={rowKey(row)} className="border-t border-[#DCE7EA] text-[#1F3338]">
-                {columns.map((c, i) => (
+                {desktopColumns.map((c, i) => (
                   <td
                     key={i}
-                    className={`px-4 py-3 align-middle ${c.action ? "text-right" : ""}`}
+                    // Smaller buttons inside the desktop table; phone cards keep big tap targets.
+                    className={`px-4 py-3 align-middle ${c.action ? `${actionAlign} [&_button]:min-h-9 [&_button]:px-4` : ""}`}
                   >
                     {c.cell(row)}
                   </td>
