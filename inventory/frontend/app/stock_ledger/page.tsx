@@ -4,6 +4,21 @@
 import { useEffect, useState } from "react";
 import DashboardLayout from "@/components/dashboardlayout";
 import { apiFetch } from "@/lib/api";
+import {
+  Badge,
+  Field,
+  Info,
+  ItemCell,
+  Modal,
+  StateMessage,
+  Sub,
+  btnSecondary,
+  inputCls,
+} from "@/components/erp-ui";
+import {
+  Pagination,
+  usePagination,
+} from "@/components/pagination";
 
 interface StockLedger {
   log_id: number;
@@ -41,6 +56,16 @@ interface LedgerSummary {
   total_transfers: number;
 }
 
+const typeTone = (
+  type: string
+): "green" | "red" | "yellow" | "blue" | "gray" => {
+  if (type === "STOCK_IN") return "green";
+  if (type === "STOCK_OUT") return "red";
+  if (type === "STOCK_ADJUSTMENT") return "yellow";
+  if (type === "TRANSFER_IN" || type === "TRANSFER_OUT") return "blue";
+  return "gray";
+};
+
 export default function StockLedgerPage() {
   const [transactions, setTransactions] = useState<StockLedger[]>([]);
 
@@ -52,8 +77,8 @@ export default function StockLedgerPage() {
 
   const [detailsLoading, setDetailsLoading] = useState(false);
 
-  const [currentPage, setCurrentPage] = useState(1);
-  const itemsPerPage = 10;
+  // Keep the existing 10 transactions per page.
+  const pagination = usePagination(transactions, 10);
 
   const [summary, setSummary] = useState<LedgerSummary>({
     total_transactions: 0,
@@ -68,13 +93,6 @@ export default function StockLedgerPage() {
   const [selectedDate, setSelectedDate] = useState("Last 7 Days");
   const [startDate, setStartDate] = useState("");
   const [endDate, setEndDate] = useState("");
-
-  const totalPages = Math.ceil(transactions.length / itemsPerPage);
-
-  const paginatedTransactions = transactions.slice(
-    (currentPage - 1) * itemsPerPage,
-    currentPage * itemsPerPage
-  );
 
   const getDateRange = () => {
     const today = new Date();
@@ -119,7 +137,7 @@ export default function StockLedgerPage() {
   };
 
   useEffect(() => {
-    setCurrentPage(1);
+    pagination.setPage(1);
     fetchTransactions();
     fetchSummary();
   }, [selectedDate, startDate, endDate, selectedType, searchTerm]);
@@ -215,529 +233,499 @@ export default function StockLedgerPage() {
     setDetailsLoading(false);
   };
 
+  const openDetails = (transaction: StockLedger) => {
+    setSelectedTransaction(transaction);
+    fetchTransactionDetails(transaction);
+  };
+
+  const summaryCards = [
+    {
+      label: "Total Transactions",
+      value: summary.total_transactions,
+      color: "text-[#1F3338]",
+      accent: "bg-[#365f68]",
+    },
+    {
+      label: "Total Stock In",
+      value: summary.total_stock_in,
+      color: "text-green-700",
+      accent: "bg-green-600",
+    },
+    {
+      label: "Total Stock Out",
+      value: summary.total_stock_out,
+      color: "text-red-600",
+      accent: "bg-red-500",
+    },
+    {
+      label: "Total Adjustments",
+      value: summary.total_adjustments,
+      color: "text-amber-700",
+      accent: "bg-amber-500",
+    },
+    {
+      label: "Total Transfers",
+      value: summary.total_transfers,
+      color: "text-[#365f68]",
+      accent: "bg-[#6D929A]",
+    },
+  ];
+
   return (
     <DashboardLayout title="Stock Ledger">
-      <div className="space-y-6">
-        <p className="text-sm text-[#587176]">
-          Track and review completed inventory transactions.
-        </p>
+      <div className="w-full space-y-5">
 
         {/* Summary Cards */}
-        <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-5">
-          <div className="rounded-xl border border-[#DCE7EA] bg-white p-5 shadow-sm">
-            <p className="text-sm font-medium text-[#587176]">
-              Total Transactions
-            </p>
-            <h2 className="mt-2 text-2xl font-bold text-[#1F3338]">
-              {summary.total_transactions}
-            </h2>
-          </div>
-
-          <div className="rounded-xl border border-[#DCE7EA] bg-white p-5 shadow-sm">
-            <p className="text-sm font-medium text-[#587176]">
-              Total Stock In
-            </p>
-            <h2 className="mt-2 text-2xl font-bold text-green-700">
-              {summary.total_stock_in}
-            </h2>
-          </div>
-
-          <div className="rounded-xl border border-[#DCE7EA] bg-white p-5 shadow-sm">
-            <p className="text-sm font-medium text-[#587176]">
-              Total Stock Out
-            </p>
-            <h2 className="mt-2 text-2xl font-bold text-red-600">
-              {summary.total_stock_out}
-            </h2>
-          </div>
-
-          <div className="rounded-xl border border-[#DCE7EA] bg-white p-5 shadow-sm">
-            <p className="text-sm font-medium text-[#587176]">
-              Total Adjustments
-            </p>
-            <h2 className="mt-2 text-2xl font-bold text-[#24363B]">
-              {summary.total_adjustments}
-            </h2>
-          </div>
-
-          <div className="rounded-xl border border-[#DCE7EA] bg-white p-5 shadow-sm">
-            <p className="text-sm font-medium text-[#587176]">
-              Total Transfers
-            </p>
-            <h2 className="mt-2 text-2xl font-bold text-[#35636B]">
-              {summary.total_transfers}
-            </h2>
-          </div>
-        </div>
-
-        {/* Filters */}
-        <div className="rounded-xl border border-[#DCE7EA] bg-white p-5 shadow-sm">
-          <div className="mb-4">
-            <h2 className="text-lg font-bold text-[#1F3338]">
-              Transaction History
-            </h2>
-            <p className="text-sm text-[#587176]">
-              Search and filter your stock transactions.
-            </p>
-          </div>
-
-          <div className="grid grid-cols-1 gap-4 md:grid-cols-2 xl:grid-cols-4">
-            {/* Search */}
-            <div>
-              <label className="mb-2 block text-sm font-semibold text-[#1F3338]">
-                Search
-              </label>
-              <input
-                type="text"
-                placeholder="Search item, SKU, warehouse..."
-                value={searchTerm}
-                onChange={(e) => setSearchTerm(e.target.value)}
-                className="w-full rounded-lg border border-[#B8CDD1] bg-white p-3 text-sm text-[#1F3338] placeholder:text-[#587176] outline-none focus:border-[#35636B] focus:ring-1 focus:ring-[#35636B]"
+        <section className="grid grid-cols-2 gap-3 sm:grid-cols-3 xl:grid-cols-5">
+          {summaryCards.map((card) => (
+            <div
+              key={card.label}
+              className="relative overflow-hidden rounded-xl border border-[#DCE7EA] bg-white p-4 shadow-sm"
+            >
+              <div
+                className={`absolute left-0 top-0 h-full w-1 ${card.accent}`}
               />
+              <p className="text-xs font-semibold text-[#587176] sm:text-sm">
+                {card.label}
+              </p>
+              <p
+                className={`mt-2 text-2xl font-bold tabular-nums sm:text-3xl ${card.color}`}
+              >
+                {card.value}
+              </p>
+            </div>
+          ))}
+        </section>
+
+        {/* Transaction History */}
+        <section className="overflow-hidden rounded-xl border border-[#DCE7EA] bg-white shadow-sm">
+
+          {/* Header and Filters */}
+          <div className="space-y-4 border-b border-[#DCE7EA] p-4 sm:p-5">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <h2 className="text-lg font-bold text-[#1F3338]">
+                  Transaction History
+                </h2>
+                <p className="mt-0.5 text-xs text-[#587176]">
+                  View and monitor recorded stock movements.
+                </p>
+              </div>
+
+              <span className="rounded-lg bg-[#F2F7F8] px-3 py-1.5 text-xs font-semibold text-[#365f68]">
+                {transactions.length} transaction
+                {transactions.length === 1 ? "" : "s"}
+              </span>
             </div>
 
-            {/* Transaction Type */}
-            <div>
-              <label className="mb-2 block text-sm font-semibold text-[#1F3338]">
-                Transaction Type
-              </label>
-              <select
-                value={selectedType}
-                onChange={(e) => setSelectedType(e.target.value)}
-                className="w-full rounded-lg border border-[#B8CDD1] bg-white p-3 text-sm text-[#1F3338] outline-none focus:border-[#35636B] focus:ring-1 focus:ring-[#35636B]"
-              >
-                <option value="All">All Transactions</option>
-                <option value="STOCK_IN">Stock In</option>
-                <option value="STOCK_OUT">Stock Out</option>
-                <option value="STOCK_ADJUSTMENT">Adjustment</option>
-                <option value="TRANSFER_IN">Transfer In</option>
-                <option value="TRANSFER_OUT">Transfer Out</option>
-              </select>
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-[minmax(220px,1fr)_200px_200px]">
+              <div>
+                <Field label="Search Transactions">
+                  <input
+                    type="text"
+                    placeholder="Search item, SKU, warehouse..."
+                    value={searchTerm}
+                    onChange={(e) => setSearchTerm(e.target.value)}
+                    className={inputCls}
+                  />
+                </Field>
+              </div>
+
+              <Field label="Transaction Type">
+                <select
+                  value={selectedType}
+                  onChange={(e) => setSelectedType(e.target.value)}
+                  className={inputCls}
+                >
+                  <option value="All">All Transactions</option>
+                  <option value="STOCK_IN">Stock In</option>
+                  <option value="STOCK_OUT">Stock Out</option>
+                  <option value="STOCK_ADJUSTMENT">Adjustment</option>
+                  <option value="TRANSFER_IN">Transfer In</option>
+                  <option value="TRANSFER_OUT">Transfer Out</option>
+                </select>
+              </Field>
+
+              <Field label="Date Range">
+                <select
+                  value={selectedDate}
+                  onChange={(e) => setSelectedDate(e.target.value)}
+                  className={inputCls}
+                >
+                  <option value="Today">Today</option>
+                  <option value="Last 7 Days">Last 7 Days</option>
+                  <option value="This Week">This Week</option>
+                  <option value="This Month">This Month</option>
+                  <option value="Last Month">Last Month</option>
+                  <option value="Custom Range">Custom Range</option>
+                  <option value="All Time">All Time</option>
+                </select>
+              </Field>
             </div>
 
-            {/* Date Range */}
-            <div>
-              <label className="mb-2 block text-sm font-semibold text-[#1F3338]">
-                Date Range
-              </label>
-              <select
-                value={selectedDate}
-                onChange={(e) => setSelectedDate(e.target.value)}
-                className="w-full rounded-lg border border-[#B8CDD1] bg-white p-3 text-sm text-[#1F3338] outline-none focus:border-[#35636B] focus:ring-1 focus:ring-[#35636B]"
-              >
-                <option value="Today">Today</option>
-                <option value="Last 7 Days">Last 7 Days</option>
-                <option value="This Week">This Week</option>
-                <option value="This Month">This Month</option>
-                <option value="Last Month">Last Month</option>
-                <option value="Custom Range">Custom Range</option>
-                <option value="All Time">All Time</option>
-              </select>
-            </div>
+            {/* Custom Date Range */}
+            {selectedDate === "Custom Range" && (
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 sm:max-w-xl">
+                <Field label="Start Date">
+                  <input
+                    type="date"
+                    value={startDate}
+                    onChange={(e) => setStartDate(e.target.value)}
+                    className={inputCls}
+                  />
+                </Field>
+
+                <Field label="End Date">
+                  <input
+                    type="date"
+                    value={endDate}
+                    min={startDate || undefined}
+                    onChange={(e) => setEndDate(e.target.value)}
+                    className={inputCls}
+                  />
+                </Field>
+              </div>
+            )}
           </div>
 
-          {/* Custom Date Range */}
-          {selectedDate === "Custom Range" && (
-            <div className="mt-4 grid grid-cols-1 gap-4 sm:grid-cols-2">
-              <div>
-                <label className="mb-2 block text-sm font-semibold text-[#1F3338]">
-                  Start Date
-                </label>
-                <input
-                  type="date"
-                  value={startDate}
-                  onChange={(e) => setStartDate(e.target.value)}
-                  className="w-full rounded-lg border border-[#B8CDD1] bg-white p-3 text-sm text-[#1F3338] outline-none focus:border-[#35636B] focus:ring-1 focus:ring-[#35636B]"
-                />
+          {/* Transaction List */}
+          {transactions.length === 0 ? (
+            <div className="p-6">
+              <StateMessage>No stock transactions found.</StateMessage>
+            </div>
+          ) : (
+            <>
+              {/* Desktop Table */}
+              <div className="hidden overflow-x-auto lg:block">
+                <table className="w-full text-left text-sm">
+                  <thead className="bg-[#F2F7F8] text-xs uppercase tracking-wide text-[#365f68]">
+                    <tr>
+                      <th className="whitespace-nowrap px-3 py-3 font-bold">Date</th>
+                      <th className="px-3 py-3 font-bold">Item</th>
+                      <th className="px-3 py-3 font-bold">Type</th>
+                      <th className="px-3 py-3 font-bold">Warehouse</th>
+                      <th className="px-3 py-3 text-right font-bold">IN</th>
+                      <th className="px-3 py-3 text-right font-bold">OUT</th>
+                      <th className="px-3 py-3 text-right font-bold">Balance</th>
+                      <th className="px-3 py-3 font-bold">Reference</th>
+                      <th className="px-3 py-3 font-bold">Logged / Approved By</th>
+                      <th className="px-3 py-3 text-right font-bold">Action</th>
+                    </tr>
+                  </thead>
+
+                  <tbody>
+                    {pagination.pageItems.map((transaction) => (
+                      <tr
+                        key={transaction.log_id}
+                        className="border-t border-[#E7EEF0] text-[#1F3338] transition-colors hover:bg-[#F8FAFA]"
+                      >
+                        <td className="whitespace-nowrap px-3 py-3 align-middle">
+                          <span className="text-xs font-medium">
+                            {new Date(transaction.log_date).toLocaleString()}
+                          </span>
+                          <Sub>ID #{transaction.log_id}</Sub>
+                        </td>
+
+                        <td className="px-3 py-3 align-middle">
+                          <ItemCell
+                            name={transaction.item_name}
+                            sku={transaction.sku}
+                          />
+                        </td>
+
+                        <td className="px-3 py-3 align-middle">
+                          <Badge tone={typeTone(transaction.transaction_type)}>
+                            {transaction.transaction_type.replaceAll("_", " ")}
+                          </Badge>
+                        </td>
+
+                        <td className="px-3 py-3 align-middle">
+                          {transaction.warehouse_name}
+                          {transaction.target_warehouse_name && (
+                            <Sub>To: {transaction.target_warehouse_name}</Sub>
+                          )}
+                        </td>
+
+                        <td className="px-3 py-3 text-right align-middle font-semibold tabular-nums text-green-700">
+                          {transaction.stock_in || 0}
+                        </td>
+
+                        <td className="px-3 py-3 text-right align-middle font-semibold tabular-nums text-red-600">
+                          {transaction.stock_out || 0}
+                        </td>
+
+                        <td className="px-3 py-3 text-right align-middle font-bold tabular-nums">
+                          {transaction.balance}
+                        </td>
+
+                        <td className="px-3 py-3 align-middle text-xs">
+                          {transaction.reference_no || "—"}
+                        </td>
+
+                        <td className="px-3 py-3 align-middle text-xs">
+                          {transaction.logged_by}
+                          <Sub>Approved: {transaction.approved_by || "—"}</Sub>
+                        </td>
+
+                        <td className="px-3 py-3 text-right align-middle">
+                          <button
+                            type="button"
+                            onClick={() => openDetails(transaction)}
+                            className={btnSecondary}
+                          >
+                            View
+                          </button>
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
               </div>
 
-              <div>
-                <label className="mb-2 block text-sm font-semibold text-[#1F3338]">
-                  End Date
-                </label>
-                <input
-                  type="date"
-                  value={endDate}
-                  min={startDate || undefined}
-                  onChange={(e) => setEndDate(e.target.value)}
-                  className="w-full rounded-lg border border-[#B8CDD1] bg-white p-3 text-sm text-[#1F3338] outline-none focus:border-[#35636B] focus:ring-1 focus:ring-[#35636B]"
-                />
-              </div>
+              {/* Mobile and Tablet Cards */}
+              <ul className="grid grid-cols-1 gap-3 p-3 sm:p-4 lg:hidden">
+                {pagination.pageItems.map((transaction) => (
+                  <li
+                    key={transaction.log_id}
+                    className="rounded-xl border border-[#DCE7EA] bg-white p-3 sm:p-4"
+                  >
+                    <div className="flex items-start justify-between gap-3">
+                      <div className="min-w-0 flex-1">
+                        <ItemCell
+                          name={transaction.item_name}
+                          sku={transaction.sku}
+                        />
+                      </div>
+
+                      <Badge tone={typeTone(transaction.transaction_type)}>
+                        {transaction.transaction_type.replaceAll("_", " ")}
+                      </Badge>
+                    </div>
+
+                    <div className="mt-3 grid grid-cols-3 gap-2 rounded-lg bg-[#F2F7F8] p-3 text-center">
+                      <div>
+                        <p className="text-xs font-medium text-[#587176]">IN</p>
+                        <p className="mt-1 text-base font-bold tabular-nums text-green-700">
+                          {transaction.stock_in || 0}
+                        </p>
+                      </div>
+
+                      <div>
+                        <p className="text-xs font-medium text-[#587176]">OUT</p>
+                        <p className="mt-1 text-base font-bold tabular-nums text-red-600">
+                          {transaction.stock_out || 0}
+                        </p>
+                      </div>
+
+                      <div>
+                        <p className="text-xs font-medium text-[#587176]">Balance</p>
+                        <p className="mt-1 text-base font-bold tabular-nums text-[#1F3338]">
+                          {transaction.balance}
+                        </p>
+                      </div>
+                    </div>
+
+                    <dl className="mt-3 grid grid-cols-2 gap-x-4 gap-y-3">
+                      <Info label="Date">
+                        {new Date(transaction.log_date).toLocaleString()}
+                      </Info>
+
+                      <Info label="Transaction ID">
+                        #{transaction.log_id}
+                      </Info>
+
+                      <Info label="Warehouse">
+                        {transaction.warehouse_name}
+                        {transaction.target_warehouse_name && (
+                          <Sub>To: {transaction.target_warehouse_name}</Sub>
+                        )}
+                      </Info>
+
+                      <Info label="Reference No.">
+                        {transaction.reference_no || "—"}
+                      </Info>
+
+                      <Info label="Logged By">
+                        {transaction.logged_by}
+                      </Info>
+
+                      <Info label="Approved By">
+                        {transaction.approved_by || "—"}
+                      </Info>
+                    </dl>
+
+                    <button
+                      type="button"
+                      onClick={() => openDetails(transaction)}
+                      className={`${btnSecondary} mt-4 w-full`}
+                    >
+                      View Details
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            </>
+          )}
+
+          {/* Shared Pagination Component */}
+          {transactions.length > 0 && (
+            <div className="border-t border-[#DCE7EA] px-4 py-3">
+              <Pagination pg={pagination} />
             </div>
           )}
-        </div>
-
-        {/* Transaction Table */}
-        <div className="overflow-hidden rounded-xl border border-[#DCE7EA] bg-white shadow-sm">
-          <div className="border-b border-[#DCE7EA] p-5">
-            <h2 className="text-lg font-bold text-[#1F3338]">
-              Transaction Records
-            </h2>
-            <p className="mt-1 text-sm text-[#587176]">
-              List of completed inventory transactions.
-            </p>
-          </div>
-
-          <div className="overflow-x-auto">
-            <table className="w-full min-w-[1200px] text-left text-sm">
-              <thead className="bg-[#E5F0F1] text-[#1F3338]">
-                <tr>
-                  <th className="p-4 font-bold">ID</th>
-                  <th className="p-4 font-bold">Date</th>
-                  <th className="p-4 font-bold">Item</th>
-                  <th className="p-4 font-bold">Transaction Type</th>
-                  <th className="p-4 font-bold">Warehouse</th>
-                  <th className="p-4 font-bold">IN</th>
-                  <th className="p-4 font-bold">OUT</th>
-                  <th className="p-4 font-bold">BALANCE</th>
-                  <th className="p-4 font-bold">Reference No.</th>
-                  <th className="p-4 font-bold">Logged By</th>
-                  <th className="p-4 font-bold">Approved By</th>
-                  <th className="p-4 font-bold">Action</th>
-                </tr>
-              </thead>
-
-              <tbody>
-                {transactions.length > 0 ? (
-                  paginatedTransactions.map((transaction) => (
-                    <tr
-                      key={transaction.log_id}
-                      className="border-t border-[#DCE7EA] text-[#1F3338] transition-colors hover:bg-[#F2F7F8]"
-                    >
-                      <td className="p-4">{transaction.log_id}</td>
-
-                      <td className="p-4 whitespace-nowrap">
-                        {new Date(transaction.log_date).toLocaleString()}
-                      </td>
-
-                      <td className="p-4">
-                        <p className="font-semibold">
-                          {transaction.item_name}
-                        </p>
-                        <p className="text-xs text-[#587176]">
-                          {transaction.sku}
-                        </p>
-                      </td>
-
-                      <td className="p-4">
-                        {transaction.transaction_type.replaceAll("_", " ")}
-                      </td>
-
-                      <td className="p-4">
-                        <p>{transaction.warehouse_name}</p>
-                        {transaction.target_warehouse_name && (
-                          <p className="mt-1 text-xs text-[#587176]">
-                            To: {transaction.target_warehouse_name}
-                          </p>
-                        )}
-                      </td>
-
-                      <td className="p-4 font-semibold text-green-700">
-                        {transaction.stock_in || 0}
-                      </td>
-
-                      <td className="p-4 font-semibold text-red-600">
-                        {transaction.stock_out || 0}
-                      </td>
-
-                      <td className="p-4 font-bold text-[#1F3338]">
-                        {transaction.balance}
-                      </td>
-
-                      <td className="p-4">
-                        {transaction.reference_no || "—"}
-                      </td>
-
-                      <td className="p-4">{transaction.logged_by}</td>
-
-                      <td className="p-4">
-                        {transaction.approved_by || "—"}
-                      </td>
-
-                      <td className="p-4">
-                        <button
-                          onClick={() => {
-                            setSelectedTransaction(transaction);
-                            fetchTransactionDetails(transaction);
-                          }}
-                          className="rounded-lg bg-[#E5F0F1] px-3 py-2 text-sm font-bold text-[#24363B] transition-colors hover:bg-[#D5E7E9]"
-                        >
-                          View Details
-                        </button>
-                      </td>
-                    </tr>
-                  ))
-                ) : (
-                  <tr>
-                    <td
-                      colSpan={12}
-                      className="p-10 text-center text-[#587176]"
-                    >
-                      No stock transactions found.
-                    </td>
-                  </tr>
-                )}
-              </tbody>
-            </table>
-          </div>
-        </div>
-
-        {/* Pagination */}
-        <div className="flex flex-col items-center justify-between gap-3 rounded-xl border border-[#DCE7EA] bg-white p-4 sm:flex-row">
-          <p className="text-sm text-[#587176]">
-            Showing{" "}
-            {transactions.length === 0
-              ? 0
-              : (currentPage - 1) * itemsPerPage + 1}
-            {" "}to{" "}
-            {Math.min(currentPage * itemsPerPage, transactions.length)}
-            {" "}of {transactions.length} transactions
-          </p>
-
-          <div className="flex items-center gap-2">
-            <button
-              onClick={() =>
-                setCurrentPage((page) => Math.max(page - 1, 1))
-              }
-              disabled={currentPage === 1}
-              className="rounded-lg border border-[#B8CDD1] px-4 py-2 text-sm font-semibold text-[#24363B] transition-colors hover:bg-[#F2F7F8] disabled:cursor-not-allowed disabled:opacity-40"
-            >
-              Previous
-            </button>
-
-            <span className="px-3 text-sm font-semibold text-[#1F3338]">
-              Page {currentPage} of {Math.max(totalPages, 1)}
-            </span>
-
-            <button
-              onClick={() =>
-                setCurrentPage((page) => Math.min(page + 1, totalPages))
-              }
-              disabled={currentPage >= totalPages || totalPages === 0}
-              className="rounded-lg border border-[#B8CDD1] px-4 py-2 text-sm font-semibold text-[#24363B] transition-colors hover:bg-[#F2F7F8] disabled:cursor-not-allowed disabled:opacity-40"
-            >
-              Next
-            </button>
-          </div>
-        </div>
+        </section>
 
         {/* Transaction Details Modal */}
         {selectedTransaction && (
-          <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4">
-            <div className="flex max-h-[90vh] w-full max-w-2xl flex-col overflow-hidden rounded-2xl bg-white shadow-xl">
-              <div className="flex items-center justify-between border-b border-[#DCE7EA] p-5">
+          <Modal
+            title="Transaction Details"
+            subtitle={`Transaction ID: #${selectedTransaction.log_id}`}
+            onClose={closeDetailsModal}
+          >
+            {detailsLoading ? (
+              <StateMessage>Loading transaction details...</StateMessage>
+            ) : transactionDetails ? (
+              <div className="space-y-4">
+
+                {/* Item Information */}
+                <div className="rounded-xl border border-[#DCE7EA] p-4">
+                  <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+                    <h3 className="text-sm font-bold text-[#1F3338]">
+                      Item Information
+                    </h3>
+                    <Badge tone={typeTone(transactionDetails.transaction_type)}>
+                      {transactionDetails.transaction_type.replaceAll("_", " ")}
+                    </Badge>
+                  </div>
+
+                  <div className="grid grid-cols-2 gap-x-4 gap-y-4 sm:grid-cols-3">
+                    <Info label="Item Name">
+                      {transactionDetails.item_name}
+                    </Info>
+
+                    <Info label="SKU">
+                      {transactionDetails.sku}
+                    </Info>
+
+                    <Info label="Date and Time">
+                      {new Date(transactionDetails.log_date).toLocaleString()}
+                    </Info>
+
+                    <Info label="Source Warehouse">
+                      {transactionDetails.warehouse_name}
+                    </Info>
+
+                    <Info label="Destination Warehouse">
+                      {transactionDetails.target_warehouse_name || "—"}
+                    </Info>
+                  </div>
+                </div>
+
+                {/* Quantity Summary */}
                 <div>
-                  <h2 className="text-xl font-bold text-[#1F3338]">
-                    Transaction Details
-                  </h2>
-                  <p className="mt-1 text-sm text-[#587176]">
-                    Transaction ID: #{selectedTransaction.log_id}
-                  </p>
-                </div>
+                  <h3 className="mb-2 text-sm font-bold text-[#1F3338]">
+                    Stock Movement
+                  </h3>
 
-                <button
-                  onClick={closeDetailsModal}
-                  className="rounded-lg px-3 py-2 text-xl font-bold text-[#587176] hover:bg-[#F2F7F8]"
-                  aria-label="Close transaction details"
-                >
-                  ×
-                </button>
-              </div>
-
-              {detailsLoading ? (
-                <div className="p-10 text-center text-[#587176]">
-                  Loading transaction details...
-                </div>
-              ) : transactionDetails ? (
-                <>
-                  <div className="grid flex-1 grid-cols-1 gap-5 overflow-y-auto p-6 sm:grid-cols-2">
+                  <div className="grid grid-cols-3 gap-2 rounded-xl bg-[#F2F7F8] p-3 text-center">
                     <div>
-                      <p className="text-xs font-semibold uppercase text-[#587176]">
-                        Item Name
-                      </p>
-                      <p className="mt-1 font-semibold text-[#1F3338]">
-                        {transactionDetails.item_name}
-                      </p>
-                    </div>
-
-                    <div>
-                      <p className="text-xs font-semibold uppercase text-[#587176]">
-                        SKU
-                      </p>
-                      <p className="mt-1 text-[#1F3338]">
-                        {transactionDetails.sku}
-                      </p>
-                    </div>
-
-                    <div>
-                      <p className="text-xs font-semibold uppercase text-[#587176]">
-                        Transaction Type
-                      </p>
-                      <p className="mt-1 font-semibold text-[#35636B]">
-                        {transactionDetails.transaction_type.replaceAll("_", " ")}
-                      </p>
-                    </div>
-
-                    <div>
-                      <p className="text-xs font-semibold uppercase text-[#587176]">
-                        Date and Time
-                      </p>
-                      <p className="mt-1 text-[#1F3338]">
-                        {new Date(transactionDetails.log_date).toLocaleString()}
-                      </p>
-                    </div>
-
-                    <div>
-                      <p className="text-xs font-semibold uppercase text-[#587176]">
-                        Source Warehouse
-                      </p>
-                      <p className="mt-1 text-[#1F3338]">
-                        {transactionDetails.warehouse_name}
-                      </p>
-                    </div>
-
-                    <div>
-                      <p className="text-xs font-semibold uppercase text-[#587176]">
-                        Destination Warehouse
-                      </p>
-                      <p className="mt-1 text-[#1F3338]">
-                        {transactionDetails.target_warehouse_name || "—"}
-                      </p>
-                    </div>
-
-                    <div>
-                      <p className="text-xs font-semibold uppercase text-[#587176]">
-                        Stock In (IN)
-                      </p>
-                      <p className="mt-1 font-semibold text-green-700">
+                      <p className="text-xs font-medium text-[#587176]">Stock In</p>
+                      <p className="mt-1 text-lg font-bold tabular-nums text-green-700">
                         {transactionDetails.stock_in || 0}
                       </p>
                     </div>
 
                     <div>
-                      <p className="text-xs font-semibold uppercase text-[#587176]">
-                        Stock Out (OUT)
-                      </p>
-                      <p className="mt-1 font-semibold text-red-600">
+                      <p className="text-xs font-medium text-[#587176]">Stock Out</p>
+                      <p className="mt-1 text-lg font-bold tabular-nums text-red-600">
                         {transactionDetails.stock_out || 0}
                       </p>
                     </div>
 
                     <div>
-                      <p className="text-xs font-semibold uppercase text-[#587176]">
-                        Remaining Balance
-                      </p>
-                      <p className="mt-1 font-bold text-[#1F3338]">
+                      <p className="text-xs font-medium text-[#587176]">Balance</p>
+                      <p className="mt-1 text-lg font-bold tabular-nums text-[#1F3338]">
                         {transactionDetails.balance}
                       </p>
                     </div>
+                  </div>
+                </div>
 
-                    {/* Goods Received inspection details */}
-                    {transactionDetails.reference_no?.startsWith("GR-") && (
-                      <>
-                        <div>
-                          <p className="text-xs font-semibold uppercase text-[#587176]">
-                            Original Delivered Quantity
-                          </p>
-                          <p className="mt-1 font-semibold text-[#1F3338]">
-                            {transactionDetails.quantity}
-                          </p>
-                        </div>
+                {/* Goods Received Inspection Details */}
+                {transactionDetails.reference_no?.startsWith("GR-") && (
+                  <div className="rounded-xl border border-[#DCE7EA] p-4">
+                    <h3 className="mb-3 text-sm font-bold text-[#1F3338]">
+                      Goods Received Inspection
+                    </h3>
 
-                        <div>
-                          <p className="text-xs font-semibold uppercase text-[#587176]">
-                            Accepted Quantity
-                          </p>
-                          <p className="mt-1 font-semibold text-green-700">
-                            {transactionDetails.actual_quantity ?? 0}
-                          </p>
-                        </div>
+                    <div className="grid grid-cols-2 gap-4 sm:grid-cols-4">
+                      <Info label="Original Delivered Quantity">
+                        {transactionDetails.quantity}
+                      </Info>
 
-                        <div>
-                          <p className="text-xs font-semibold uppercase text-[#587176]">
-                            Damaged Quantity
-                          </p>
-                          <p className="mt-1 font-semibold text-red-600">
-                            {transactionDetails.damaged_quantity ?? 0}
-                          </p>
-                        </div>
+                      <Info label="Accepted Quantity">
+                        <span className="font-semibold text-green-700">
+                          {transactionDetails.actual_quantity ?? 0}
+                        </span>
+                      </Info>
 
-                        <div>
-                          <p className="text-xs font-semibold uppercase text-[#587176]">
-                            Item Condition
-                          </p>
-                          <p className="mt-1 font-semibold text-[#1F3338]">
-                            {transactionDetails.item_condition || "—"}
-                          </p>
-                        </div>
-                      </>
-                    )}
+                      <Info label="Damaged Quantity">
+                        <span className="font-semibold text-red-600">
+                          {transactionDetails.damaged_quantity ?? 0}
+                        </span>
+                      </Info>
 
-                    {/* Actual quantity for other transactions */}
-                    {!transactionDetails.reference_no?.startsWith("GR-") && (
-                      <div>
-                        <p className="text-xs font-semibold uppercase text-[#587176]">
-                          Actual Quantity
-                        </p>
-                        <p className="mt-1 text-[#1F3338]">
-                          {transactionDetails.actual_quantity ?? "—"}
-                        </p>
-                      </div>
-                    )}
-
-                    <div>
-                      <p className="text-xs font-semibold uppercase text-[#587176]">
-                        Reference Number
-                      </p>
-                      <p className="mt-1 text-[#1F3338]">
-                        {transactionDetails.reference_no || "—"}
-                      </p>
-                    </div>
-
-                    <div>
-                      <p className="text-xs font-semibold uppercase text-[#587176]">
-                        Logged By
-                      </p>
-                      <p className="mt-1 text-[#1F3338]">
-                        {transactionDetails.logged_by}
-                      </p>
-                    </div>
-
-                    <div>
-                      <p className="text-xs font-semibold uppercase text-[#587176]">
-                        Approved By
-                      </p>
-                      <p className="mt-1 text-[#1F3338]">
-                        {transactionDetails.approved_by || "—"}
-                      </p>
-                    </div>
-
-                    <div className="sm:col-span-2">
-                      <p className="text-xs font-semibold uppercase text-[#587176]">
-                        Remarks
-                      </p>
-                      <p className="mt-1 whitespace-pre-wrap text-[#1F3338]">
-                        {transactionDetails.remarks || "No remarks provided."}
-                      </p>
+                      <Info label="Item Condition">
+                        {transactionDetails.item_condition || "—"}
+                      </Info>
                     </div>
                   </div>
-                </>
-              ) : (
-                <div className="p-10 text-center text-[#587176]">
-                  Transaction details are unavailable.
-                </div>
-              )}
+                )}
 
-              <div className="flex justify-end border-t border-[#DCE7EA] p-5">
-                <button
-                  onClick={closeDetailsModal}
-                  className="rounded-lg bg-[#365f68] px-5 py-2 text-sm font-bold text-white transition-colors hover:bg-[#668d98]"
-                >
-                  Close
-                </button>
+                {/* Reference and Users */}
+                <div className="rounded-xl border border-[#DCE7EA] p-4">
+                  <h3 className="mb-3 text-sm font-bold text-[#1F3338]">
+                    Transaction Information
+                  </h3>
+
+                  <div className="grid grid-cols-2 gap-4 sm:grid-cols-3">
+                    {!transactionDetails.reference_no?.startsWith("GR-") && (
+                      <Info label="Actual Quantity">
+                        {transactionDetails.actual_quantity ?? "—"}
+                      </Info>
+                    )}
+
+                    <Info label="Reference Number">
+                      {transactionDetails.reference_no || "—"}
+                    </Info>
+
+                    <Info label="Logged By">
+                      {transactionDetails.logged_by}
+                    </Info>
+
+                    <Info label="Approved By">
+                      {transactionDetails.approved_by || "—"}
+                    </Info>
+                  </div>
+                </div>
+
+                {/* Remarks */}
+                <div className="rounded-xl border border-[#DCE7EA] p-4">
+                  <h3 className="text-sm font-bold text-[#1F3338]">
+                    Remarks
+                  </h3>
+
+                  <p className="mt-2 whitespace-pre-wrap text-sm leading-relaxed text-[#4A656B]">
+                    {transactionDetails.remarks || "No remarks provided."}
+                  </p>
+                </div>
               </div>
-            </div>
-          </div>
+            ) : (
+              <StateMessage>
+                Transaction details are unavailable.
+              </StateMessage>
+            )}
+          </Modal>
         )}
       </div>
     </DashboardLayout>
