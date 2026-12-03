@@ -12,7 +12,6 @@ import {
   ItemCell,
   Modal,
   Toast,
-  btnDanger,
   btnPrimary,
   btnSecondary,
   errorDetail,
@@ -48,6 +47,17 @@ const initialFormData = {
   status: "Active",
 };
 
+type StatusView = "Active" | "Archived" | "All";
+type SortKey = "newest" | "name_asc" | "name_desc" | "price_desc" | "price_asc" | "sku_asc";
+const sortLabels: Record<SortKey, string> = {
+  newest: "Newest first",
+  name_asc: "Name: A to Z",
+  name_desc: "Name: Z to A",
+  price_desc: "Price: highest to lowest",
+  price_asc: "Price: lowest to highest",
+  sku_asc: "SKU: A to Z",
+};
+
 type TypeFilter = "All" | "Raw" | "Finished";
 const typeLabels: Record<TypeFilter, string> = {
   All: "All Items",
@@ -58,6 +68,7 @@ const typeLabels: Record<TypeFilter, string> = {
 type ConfirmState = {
   title: string;
   message: string;
+  label: string;
   onConfirm: () => Promise<void>;
 } | null;
 
@@ -71,6 +82,11 @@ export default function ItemsPage() {
   // Search + type filter (the Dashboard links here with ?type=Raw or ?type=Finished)
   const [searchTerm, setSearchTerm] = useState("");
   const [selectedType, setSelectedType] = useState<TypeFilter>("All");
+  // Archived items are kept (they have history) but live in their own list.
+  // Stored as status "Archived". Older items saved as "Inactive" are treated as archived too.
+  const [statusView, setStatusView] = useState<StatusView>("Active");
+  const [category, setCategory] = useState("All");
+  const [sortBy, setSortBy] = useState<SortKey>("newest");
 
   useEffect(() => {
     const type = new URLSearchParams(window.location.search).get("type");
@@ -86,26 +102,48 @@ export default function ItemsPage() {
 
   const [confirm, setConfirm] = useState<ConfirmState>(null);
 
-  // Active items first; inactive ones go down. Newest first inside each group.
-  const sorted = [...items.data].sort(
-    (a, b) =>
-      Number((a.status ?? "Active") !== "Active") - Number((b.status ?? "Active") !== "Active") ||
-      b.IM_ID - a.IM_ID
+  const isArchived = (item: Item) => (item.status ?? "Active") !== "Active";
+  const archivedCount = items.data.filter(isArchived).length;
+
+  // Items without a price always go to the bottom of a price sort
+  const byPrice = (dir: 1 | -1) => (a: Item, b: Item) => {
+    if (a.Price == null && b.Price == null) return 0;
+    if (a.Price == null) return 1;
+    if (b.Price == null) return -1;
+    return (Number(a.Price) - Number(b.Price)) * dir;
+  };
+  const sorters: Record<SortKey, (a: Item, b: Item) => number> = {
+    // Active first when both are shown, newest inside each group
+    newest: (a, b) => Number(isArchived(a)) - Number(isArchived(b)) || b.IM_ID - a.IM_ID,
+    name_asc: (a, b) => a.Item_Name.localeCompare(b.Item_Name),
+    name_desc: (a, b) => b.Item_Name.localeCompare(a.Item_Name),
+    price_desc: byPrice(-1),
+    price_asc: byPrice(1),
+    sku_asc: (a, b) => a.SKU.localeCompare(b.SKU),
+  };
+
+  // Status and category narrow the list first, so the type counts match what you see
+  const inView = items.data.filter(
+    (item) =>
+      (statusView === "All" || (statusView === "Archived") === isArchived(item)) &&
+      (category === "All" || item.Category === category)
   );
 
   const search = searchTerm.trim().toLowerCase();
-  const filtered = sorted.filter((item) => {
-    const matchesSearch = [item.SKU, item.Item_Name, item.Category, item.Brand]
-      .join(" ")
-      .toLowerCase()
-      .includes(search);
-    return matchesSearch && (selectedType === "All" || item.ItemType === selectedType);
-  });
+  const filtered = inView
+    .filter((item) => {
+      const matchesSearch = [item.SKU, item.Item_Name, item.Category, item.Brand]
+        .join(" ")
+        .toLowerCase()
+        .includes(search);
+      return matchesSearch && (selectedType === "All" || item.ItemType === selectedType);
+    })
+    .sort(sorters[sortBy]);
 
   const counts: Record<TypeFilter, number> = {
-    All: items.data.length,
-    Raw: items.data.filter((i) => i.ItemType === "Raw").length,
-    Finished: items.data.filter((i) => i.ItemType === "Finished").length,
+    All: inView.length,
+    Raw: inView.filter((i) => i.ItemType === "Raw").length,
+    Finished: inView.filter((i) => i.ItemType === "Finished").length,
   };
 
   // Suggestions so category / brand are typed the same way every time
@@ -172,18 +210,26 @@ export default function ItemsPage() {
     }
   }
 
-  function askDelete(item: Item) {
+  // Items are never deleted: they are archived, or restored from the archive
+  function askArchive(item: Item) {
+    const archiving = !isArchived(item);
     setConfirm({
-      title: `Delete ${item.Item_Name}?`,
-      message:
-        "This cannot be undone. An item that already has stock or order history cannot be deleted. Set its status to Inactive instead.",
+      title: archiving ? `Archive ${item.Item_Name}?` : `Restore ${item.Item_Name}?`,
+      message: archiving
+        ? "The item and its history are kept and moved to the Archived list. You can restore it at any time."
+        : "The item moves back to the active list.",
+      label: archiving ? "Archive" : "Restore",
       onConfirm: async () => {
-        const response = await apiFetch(`/item_master/${item.IM_ID}`, { method: "DELETE" });
+        const response = await apiFetch(`/item_master/${item.IM_ID}`, {
+          method: "PATCH",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ status: archiving ? "Archived" : "Active" }),
+        });
         if (!response.ok) {
           const data = await response.json().catch(() => null);
-          throw new Error(errorDetail(data, "Failed to delete item."));
+          throw new Error(errorDetail(data, "Failed to update the item."));
         }
-        notify("Item deleted.");
+        notify(archiving ? "Item archived." : "Item restored.");
         setConfirm(null);
         await items.reload();
       },
@@ -200,8 +246,8 @@ export default function ItemsPage() {
           <button type="button" className={btnSecondary} onClick={() => openEdit(r)}>
             Edit
           </button>
-          <button type="button" className={btnDanger} onClick={() => askDelete(r)}>
-            Delete
+          <button type="button" className={btnSecondary} onClick={() => askArchive(r)}>
+            {isArchived(r) ? "Restore" : "Archive"}
           </button>
         </div>
       ),
@@ -223,7 +269,7 @@ export default function ItemsPage() {
     { header: "Price", cell: (r) => (r.Price == null ? "-" : peso(r.Price)) },
     {
       header: "Status",
-      cell: (r) => <Badge tone={(r.status ?? "Active") === "Active" ? "green" : "gray"}>{r.status || "Active"}</Badge>,
+      cell: (r) => <Badge tone={isArchived(r) ? "gray" : "green"}>{isArchived(r) ? "Archived" : "Active"}</Badge>,
     },
   ];
 
@@ -249,35 +295,48 @@ export default function ItemsPage() {
             </button>
           </div>
 
-          <div className="-mx-1 flex gap-2 overflow-x-auto px-1 pb-1">
-            {(Object.keys(typeLabels) as TypeFilter[]).map((type) => (
-              <button
-                key={type}
-                type="button"
-                aria-pressed={selectedType === type}
-                onClick={() => setSelectedType(type)}
-                className={`min-h-[44px] shrink-0 whitespace-nowrap rounded-full border px-5 text-sm font-semibold transition-colors ${
-                  selectedType === type
-                    ? "border-[#365f68] bg-[#365f68] text-white"
-                    : "border-[#B9CDD2] bg-white text-[#2B4D55] hover:bg-[#F2F7F8]"
-                }`}
-              >
-                {typeLabels[type]} <span className="ml-1 opacity-80">{counts[type]}</span>
-              </button>
-            ))}
+          {/* Filter and sort */}
+          <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
+            <select aria-label="Item type" value={selectedType} onChange={(e) => setSelectedType(e.target.value as TypeFilter)} className={inputCls}>
+              {(Object.keys(typeLabels) as TypeFilter[]).map((t) => (
+                <option key={t} value={t}>
+                  {typeLabels[t]} ({counts[t]})
+                </option>
+              ))}
+            </select>
+            <select aria-label="Category" value={category} onChange={(e) => setCategory(e.target.value)} className={inputCls}>
+              <option value="All">All categories</option>
+              {[...categories].sort((a, b) => a.localeCompare(b)).map((c) => (
+                <option key={c} value={c}>
+                  {c}
+                </option>
+              ))}
+            </select>
+            <select aria-label="Status" value={statusView} onChange={(e) => setStatusView(e.target.value as StatusView)} className={inputCls}>
+              <option value="Active">Active</option>
+              <option value="Archived">Archived ({archivedCount})</option>
+              <option value="All">Active and archived</option>
+            </select>
+            <select aria-label="Sort by" value={sortBy} onChange={(e) => setSortBy(e.target.value as SortKey)} className={inputCls}>
+              {(Object.keys(sortLabels) as SortKey[]).map((k) => (
+                <option key={k} value={k}>
+                  Sort: {sortLabels[k]}
+                </option>
+              ))}
+            </select>
           </div>
         </div>
 
         {/* List (paging resets whenever the search or filter changes) */}
         <div className="min-h-0 flex-1 overflow-y-auto">
           <DataList
-            key={`${selectedType}|${search}`}
+            key={`${selectedType}|${search}|${statusView}|${category}|${sortBy}`}
             rows={filtered}
             columns={columns}
             rowKey={(r) => r.IM_ID}
             loading={items.loading}
             error={items.error}
-            emptyText="No items found."
+            emptyText={statusView === "Archived" ? "No archived items." : "No items found."}
           />
         </div>
       </div>
@@ -352,7 +411,7 @@ export default function ItemsPage() {
             <Field label="Status">
               <select value={formData.status} onChange={(e) => set("status")(e.target.value)} className={inputCls}>
                 <option value="Active">Active</option>
-                <option value="Inactive">Inactive</option>
+                <option value="Archived">Archived</option>
               </select>
             </Field>
 
@@ -369,7 +428,7 @@ export default function ItemsPage() {
         <ConfirmDialog
           title={confirm.title}
           message={confirm.message}
-          confirmLabel="Delete item"
+          confirmLabel={confirm.label}
           onConfirm={confirm.onConfirm}
           onCancel={() => setConfirm(null)}
         />
