@@ -1,7 +1,7 @@
+from typing import Literal
 
 from fastapi import APIRouter, HTTPException, Depends
 from pydantic import BaseModel, Field
-from psycopg import errors
 from psycopg.rows import dict_row
 from database import get_db_connection
 from auth import require_inventory, require_admin
@@ -17,10 +17,15 @@ class WarehouseIn(BaseModel):
 class WarehouseUpdate(BaseModel):
     warehouse_name: str | None = Field(default=None, min_length=1, max_length=255)
     location: str | None = None
+    status: Literal["Active", "Archived"] | None = None
 
 
-COLUMNS = {"warehouse_name": "Warehouse_Name", "location": "Location"}
-SELECT = 'SELECT "WH_ID", "Warehouse_Name", "Location" FROM public."WAREHOUSE"'
+COLUMNS = {
+    "warehouse_name": "Warehouse_Name",
+    "location": "Location",
+    "status": "status",
+}
+SELECT = 'SELECT "WH_ID", "Warehouse_Name", "Location", status FROM public."WAREHOUSE"'
 
 
 @router.get("/")
@@ -103,7 +108,7 @@ def create_warehouse(
             cur.execute(
                 '''INSERT INTO public."WAREHOUSE" ("Warehouse_Name", "Location")
                    VALUES (%s, %s)
-                   RETURNING "WH_ID", "Warehouse_Name", "Location"''',
+                   RETURNING "WH_ID", "Warehouse_Name", "Location", status''',
                 (w.warehouse_name, w.location),
             )
             return cur.fetchone()
@@ -117,17 +122,34 @@ def update_warehouse(
 ):
     fields = w.model_dump(exclude_unset=True)
 
-    if not fields or fields.get("warehouse_name", "x") is None:
+    if (
+        not fields
+        or fields.get("warehouse_name", "x") is None
+        or fields.get("status", "x") is None
+    ):
         raise HTTPException(status_code=400, detail="Nothing valid to update")
 
     set_clause = ", ".join(f'"{COLUMNS[k]}" = %s' for k in fields)
 
     with get_db_connection() as conn:
         with conn.cursor(row_factory=dict_row) as cur:
+            # A warehouse that still holds stock cannot be archived
+            if fields.get("status") == "Archived":
+                cur.execute(
+                    '''SELECT COALESCE(SUM(quantity_on_hand), 0) AS on_hand
+                       FROM public."STOCK" WHERE "WH_ID" = %s''',
+                    (wh_id,),
+                )
+                if cur.fetchone()["on_hand"] > 0:
+                    raise HTTPException(
+                        status_code=409,
+                        detail="This warehouse still has stock on hand and cannot be archived. Move or use the stock first.",
+                    )
+
             cur.execute(
                 f'''UPDATE public."WAREHOUSE" SET {set_clause}
                     WHERE "WH_ID" = %s
-                    RETURNING "WH_ID", "Warehouse_Name", "Location"''',
+                    RETURNING "WH_ID", "Warehouse_Name", "Location", status''',
                 (*fields.values(), wh_id),
             )
             row = cur.fetchone()
@@ -136,26 +158,3 @@ def update_warehouse(
         raise HTTPException(status_code=404, detail="Warehouse not found")
 
     return row
-
-
-@router.delete("/{wh_id}", status_code=204)
-def delete_warehouse(
-    wh_id: int,
-    user: dict = Depends(require_admin)
-):
-    try:
-        with get_db_connection() as conn:
-            with conn.cursor() as cur:
-                cur.execute(
-                    'DELETE FROM public."WAREHOUSE" WHERE "WH_ID" = %s',
-                    (wh_id,)
-                )
-
-                if cur.rowcount == 0:
-                    raise HTTPException(status_code=404, detail="Warehouse not found")
-
-    except errors.ForeignKeyViolation:
-        raise HTTPException(
-            status_code=409,
-            detail="This warehouse is in use and can't be deleted"
-        )
