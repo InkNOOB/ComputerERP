@@ -336,6 +336,9 @@ export function DataList<T>({
   emptyText,
   pageSize = 5,
   actionPosition = "start",
+  onRowClick,
+  renderCard,
+  breakpoint = "md",
 }: {
   rows: T[];
   columns: Column<T>[];
@@ -346,6 +349,12 @@ export function DataList<T>({
   pageSize?: number;
   /** "start": Action column sits right after the first column (desktop). "end": far right. */
   actionPosition?: "start" | "end";
+  /** Makes the whole row / card clickable (e.g. to open its details). */
+  onRowClick?: (row: T) => void;
+  /** Custom compact layout for the phone card. Without it, columns are listed as label / value pairs. */
+  renderCard?: (row: T) => ReactNode;
+  /** Screen size where the table replaces the cards. Use "lg" for tables with many columns. */
+  breakpoint?: "md" | "lg";
 }) {
   const pg = usePagination(rows, pageSize);
 
@@ -361,11 +370,27 @@ export function DataList<T>({
       ? [primary, ...actions, ...rest]
       : columns;
   const actionAlign = actionPosition === "end" ? "text-right" : "";
+  const tableShow = breakpoint === "lg" ? "hidden lg:block" : "hidden md:block";
+  const cardsHide = breakpoint === "lg" ? "lg:hidden" : "md:hidden";
+  const clickProps = (row: T) =>
+    onRowClick
+      ? {
+          onClick: () => onRowClick(row),
+          onKeyDown: (e: React.KeyboardEvent) => {
+            if (e.key === "Enter" || e.key === " ") {
+              e.preventDefault();
+              onRowClick(row);
+            }
+          },
+          tabIndex: 0,
+          role: "button" as const,
+        }
+      : {};
 
   return (
     <div>
       {/* Desktop / tablet table */}
-      <div className="hidden overflow-x-auto rounded-xl border border-[#DCE7EA] md:block">
+      <div className={`${tableShow} overflow-x-auto rounded-xl border border-[#DCE7EA]`}>
         <table className="w-full text-left text-sm">
           <thead className="bg-[#F2F7F8] text-[#2B4D55]">
             <tr>
@@ -381,7 +406,15 @@ export function DataList<T>({
           </thead>
           <tbody>
             {pg.pageItems.map((row) => (
-              <tr key={rowKey(row)} className="border-t border-[#DCE7EA] text-[#1F3338]">
+              <tr
+                key={rowKey(row)}
+                {...clickProps(row)}
+                className={`border-t border-[#DCE7EA] text-[#1F3338] ${
+                  onRowClick
+                    ? "cursor-pointer transition-colors hover:bg-[#F2F7F8] focus-visible:bg-[#F2F7F8] focus-visible:outline-none"
+                    : ""
+                }`}
+              >
                 {desktopColumns.map((c, i) => (
                   <td
                     key={i}
@@ -398,24 +431,33 @@ export function DataList<T>({
       </div>
 
       {/* Phone cards */}
-      <ul className="space-y-3 md:hidden">
+      <ul className={`space-y-3 ${cardsHide}`}>
         {pg.pageItems.map((row) => (
           <li
             key={rowKey(row)}
-            className="rounded-xl border border-[#DCE7EA] bg-white p-4 shadow-sm"
+            {...clickProps(row)}
+            className={`rounded-xl border border-[#DCE7EA] bg-white p-4 shadow-sm ${
+              onRowClick ? "cursor-pointer active:bg-[#F2F7F8]" : ""
+            }`}
           >
-            {primary && <div className="text-base text-[#1F3338]">{primary.cell(row)}</div>}
+            {renderCard ? (
+              renderCard(row)
+            ) : (
+              <>
+                {primary && <div className="text-base text-[#1F3338]">{primary.cell(row)}</div>}
 
-            <dl className="mt-3 grid grid-cols-2 gap-x-4 gap-y-3">
-              {rest.map((c, i) => (
-                <div key={i} className={c.wide ? "col-span-2" : ""}>
-                  <dt className="text-[13px] font-medium text-[#4A656B]">{c.header}</dt>
-                  <dd className="mt-0.5 break-words text-sm font-medium text-[#1F3338]">
-                    {c.cell(row)}
-                  </dd>
-                </div>
-              ))}
-            </dl>
+                <dl className="mt-3 grid grid-cols-2 gap-x-4 gap-y-3">
+                  {rest.map((c, i) => (
+                    <div key={i} className={c.wide ? "col-span-2" : ""}>
+                      <dt className="text-[13px] font-medium text-[#4A656B]">{c.header}</dt>
+                      <dd className="mt-0.5 break-words text-sm font-medium text-[#1F3338]">
+                        {c.cell(row)}
+                      </dd>
+                    </div>
+                  ))}
+                </dl>
+              </>
+            )}
 
             {actions.length > 0 && (
               <div className="mt-4 flex flex-col gap-2 [&>*]:w-full">
