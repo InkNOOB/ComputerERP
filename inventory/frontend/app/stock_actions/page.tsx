@@ -1,11 +1,26 @@
 "use client";
 
 import Select, { StylesConfig } from "react-select";
-import { useEffect, useState } from "react";
+import { useEffect, useState, type FormEvent, type ReactNode } from "react";
+import {
+  ArrowDownToLine,
+  ArrowLeftRight,
+  ArrowUpFromLine,
+  ClipboardList,
+} from "lucide-react";
 import DashboardLayout from "@/components/dashboardlayout";
 import { apiFetch } from "@/lib/api";
-
-const API_URL = process.env.NEXT_PUBLIC_API_URL;
+import {
+  Field,
+  FormError,
+  Modal,
+  StateMessage,
+  Toast,
+  btnPrimary,
+  btnSecondary,
+  inputCls,
+  useToast,
+} from "@/components/erp-ui";
 
 type StockAction = "stock-in" | "stock-out" | "adjustment" | "transfer";
 
@@ -21,39 +36,48 @@ type Item = {
 type Warehouse = {
   WH_ID: number;
   Warehouse_Name: string;
-  Location: string;
+  Location: string | null;
+  status?: string | null;
 };
 
-// Reusable dropdown styles
+// Reusable dropdown styles (44px high, 16px text so phones do not zoom in)
 const selectStyles: StylesConfig<any, false> = {
-  control: (base) => ({
+  control: (base, state) => ({
     ...base,
-    minHeight: "46px",
-    borderColor: "#8FAEB4",
+    minHeight: "44px",
+    borderColor: state.isFocused ? "#365f68" : "#B9CDD2",
     borderRadius: "8px",
-    boxShadow: "none",
+    boxShadow: state.isFocused ? "0 0 0 2px rgba(54,95,104,0.2)" : "none",
     backgroundColor: "#FFFFFF",
     "&:hover": {
-      borderColor: "#35636B",
+      borderColor: "#365f68",
     },
+  }),
+
+  // The menu is drawn on top of the pop-up so it is never clipped or scrolled inside it
+  menuPortal: (base) => ({
+    ...base,
+    zIndex: 9999,
   }),
 
   menu: (base) => ({
     ...base,
-    zIndex: 50,
     backgroundColor: "#FFFFFF",
   }),
 
   menuList: (base) => ({
     ...base,
     backgroundColor: "#FFFFFF",
+    maxHeight: "240px",
   }),
 
   option: (base, state) => ({
     ...base,
-    color: state.isSelected ? "#FFFFFF" : "#111827",
+    fontSize: "15px",
+    padding: "10px 12px",
+    color: state.isSelected ? "#FFFFFF" : "#1F3338",
     backgroundColor: state.isSelected
-      ? "#35636B"
+      ? "#365f68"
       : state.isFocused
       ? "#E5F0F1"
       : "#FFFFFF",
@@ -62,31 +86,217 @@ const selectStyles: StylesConfig<any, false> = {
 
   singleValue: (base) => ({
     ...base,
-    color: "#111827",
+    color: "#1F3338",
+    fontSize: "16px",
   }),
 
   input: (base) => ({
     ...base,
-    color: "#111827",
+    color: "#1F3338",
+    fontSize: "16px",
   }),
 
   placeholder: (base) => ({
     ...base,
-    color: "#4B5563",
+    color: "#4A656B",
+    fontSize: "16px",
   }),
 
   dropdownIndicator: (base) => ({
     ...base,
-    color: "#4B5563",
+    color: "#4A656B",
   }),
 
   clearIndicator: (base) => ({
     ...base,
-    color: "#4B5563",
+    color: "#4A656B",
   }),
 };
 
+/** Same text the page always showed for backend errors (validation lists, plain text, or a message). */
+function apiErrorMessage(data: any, fallback: string): string {
+  const detail = data?.detail;
+
+  return Array.isArray(detail)
+    ? detail
+        .map((item: { msg?: string }) => item.msg)
+        .filter(Boolean)
+        .join(", ")
+    : typeof detail === "string"
+    ? detail
+    : data?.message || fallback;
+}
+
+const warehouseLabel = (warehouse: Warehouse) =>
+  warehouse.Location
+    ? `${warehouse.Warehouse_Name} - ${warehouse.Location}`
+    : warehouse.Warehouse_Name;
+
+/* ---------- Small pieces shared by the four forms ---------- */
+function ItemSelect({
+  items,
+  value,
+  onChange,
+}: {
+  items: Item[];
+  value: string;
+  onChange: (value: string) => void;
+}) {
+  return (
+    <Select
+      options={items}
+      getOptionLabel={(item) =>
+        `${item.SKU} - ${item.Item_Name}${item.ItemType ? ` (${item.ItemType})` : ""}`
+      }
+      getOptionValue={(item) => String(item.IM_ID)}
+      value={items.find((item) => String(item.IM_ID) === value) ?? null}
+      onChange={(selectedOption) =>
+        onChange(selectedOption ? String(selectedOption.IM_ID) : "")
+      }
+      isClearable
+      placeholder="Search or choose an item..."
+      noOptionsMessage={() => "No item found"}
+      styles={selectStyles}
+      menuPortalTarget={typeof document !== "undefined" ? document.body : null}
+      menuPosition="fixed"
+    />
+  );
+}
+
+function WarehouseSelect({
+  warehouses,
+  value,
+  onChange,
+  placeholder = "Search or choose a warehouse...",
+}: {
+  warehouses: Warehouse[];
+  value: string;
+  onChange: (value: string) => void;
+  placeholder?: string;
+}) {
+  return (
+    <Select
+      options={warehouses}
+      getOptionLabel={warehouseLabel}
+      getOptionValue={(warehouse) => String(warehouse.WH_ID)}
+      value={warehouses.find((warehouse) => String(warehouse.WH_ID) === value) ?? null}
+      onChange={(selectedOption) =>
+        onChange(selectedOption ? String(selectedOption.WH_ID) : "")
+      }
+      isClearable
+      placeholder={placeholder}
+      noOptionsMessage={() => "No warehouse found"}
+      styles={selectStyles}
+      menuPortalTarget={typeof document !== "undefined" ? document.body : null}
+      menuPosition="fixed"
+    />
+  );
+}
+
+/** One form pop-up: one column on phones, two on larger screens. The Save button sits in the footer. */
+function ActionModal({
+  title,
+  subtitle,
+  formId,
+  submitting,
+  error,
+  onSubmit,
+  onClose,
+  children,
+}: {
+  title: string;
+  subtitle: string;
+  formId: string;
+  submitting: boolean;
+  error: string;
+  onSubmit: () => void;
+  onClose: () => void;
+  children: ReactNode;
+}) {
+  return (
+    <Modal
+      size="md"
+      title={title}
+      subtitle={subtitle}
+      onClose={() => {
+        if (!submitting) onClose();
+      }}
+      footer={
+        <>
+          <button
+            type="button"
+            onClick={onClose}
+            disabled={submitting}
+            className={btnSecondary}
+          >
+            Cancel
+          </button>
+          <button
+            type="submit"
+            form={formId}
+            disabled={submitting}
+            className={btnPrimary}
+          >
+            {submitting ? "Processing..." : "Save Transaction"}
+          </button>
+        </>
+      }
+    >
+      <form
+        id={formId}
+        noValidate
+        onSubmit={(e: FormEvent) => {
+          e.preventDefault();
+          onSubmit();
+        }}
+      >
+        <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">{children}</div>
+        {error && <FormError>{error}</FormError>}
+      </form>
+    </Modal>
+  );
+}
+
+const actionTiles: {
+  id: StockAction;
+  label: string;
+  description: string;
+  Icon: typeof ArrowDownToLine;
+  iconCls: string;
+}[] = [
+  {
+    id: "stock-in",
+    label: "Stock In",
+    description: "Record items received from Procurement or Production.",
+    Icon: ArrowDownToLine,
+    iconCls: "bg-green-100 text-green-800",
+  },
+  {
+    id: "stock-out",
+    label: "Stock Out",
+    description: "Release items for Sales, Production or other use.",
+    Icon: ArrowUpFromLine,
+    iconCls: "bg-red-100 text-red-800",
+  },
+  {
+    id: "adjustment",
+    label: "Adjustment",
+    description: "Correct the stock to match a physical count.",
+    Icon: ClipboardList,
+    iconCls: "bg-yellow-100 text-yellow-800",
+  },
+  {
+    id: "transfer",
+    label: "Transfer",
+    description: "Move items from one warehouse to another.",
+    Icon: ArrowLeftRight,
+    iconCls: "bg-blue-100 text-blue-800",
+  },
+];
+
 export default function StockActionsPage() {
+  const { toast, notify } = useToast();
+
   const [activeAction, setActiveAction] =
     useState<StockAction | null>(null);
 
@@ -136,15 +346,8 @@ export default function StockActionsPage() {
   const [adjustmentSubmitting, setAdjustmentSubmitting] = useState(false);
   const [transferSubmitting, setTransferSubmitting] = useState(false);
 
-  const [transactionMessage, setTransactionMessage] = useState("");
+  // Shown inside the pop-up (it used to appear behind it, where nobody could see it)
   const [transactionError, setTransactionError] = useState("");
-
-  const actions = [
-    { id: "stock-in", label: "Stock In", icon: "📥" },
-    { id: "stock-out", label: "Stock Out", icon: "📤" },
-    { id: "adjustment", label: "Adjustment", icon: "📝" },
-    { id: "transfer", label: "Transfer", icon: "↔️" },
-  ] as const;
 
   // Load items and warehouses
   useEffect(() => {
@@ -172,7 +375,12 @@ export default function StockActionsPage() {
           )
         );
 
-        setWarehouses(warehouseData);
+        // Archived warehouses cannot be chosen for new stock work
+        setWarehouses(
+          warehouseData.filter(
+            (warehouse) => (warehouse.status ?? "Active") === "Active"
+          )
+        );
       } catch (err) {
         setError(
           err instanceof Error
@@ -187,9 +395,13 @@ export default function StockActionsPage() {
     loadData();
   }, []);
 
+  const closeModal = () => {
+    setIsModalOpen(false);
+    setActiveAction(null);
+  };
+
   // Handle Stock In transaction
   const handleStockInSubmit = async () => {
-    setTransactionMessage("");
     setTransactionError("");
 
     if (!selectedItem || !selectedWarehouse || !quantity) {
@@ -241,23 +453,12 @@ export default function StockActionsPage() {
       const data = await response.json().catch(() => ({}));
 
       if (!response.ok) {
-        const detail = data.detail;
-
-        const errorMessage = Array.isArray(detail)
-          ? detail
-              .map((item: { msg?: string }) => item.msg)
-              .filter(Boolean)
-              .join(", ")
-          : typeof detail === "string"
-          ? detail
-          : data.message || "Unable to process stock-in transaction.";
-
-        throw new Error(errorMessage);
+        throw new Error(
+          apiErrorMessage(data, "Unable to process stock-in transaction.")
+        );
       }
 
-      setTransactionMessage(
-        data.message || "Stock-in transaction completed successfully."
-      );
+      notify(data.message || "Stock-in transaction completed successfully.");
 
       // Clear Stock In form
       setSelectedItem("");
@@ -267,8 +468,7 @@ export default function StockActionsPage() {
       setReferenceNo("");
       setRemarks("");
 
-      setIsModalOpen(false);
-      setActiveAction(null);
+      closeModal();
     } catch (err) {
       setTransactionError(
         err instanceof Error
@@ -282,7 +482,6 @@ export default function StockActionsPage() {
 
   // Handle Stock Out transaction
   const handleStockOutSubmit = async () => {
-    setTransactionMessage("");
     setTransactionError("");
 
     if (
@@ -323,23 +522,12 @@ export default function StockActionsPage() {
       const data = await response.json().catch(() => ({}));
 
       if (!response.ok) {
-        const detail = data.detail;
-
-        const errorMessage = Array.isArray(detail)
-          ? detail
-              .map((item: { msg?: string }) => item.msg)
-              .filter(Boolean)
-              .join(", ")
-          : typeof detail === "string"
-          ? detail
-          : data.message || "Unable to process stock-out transaction.";
-
-        throw new Error(errorMessage);
+        throw new Error(
+          apiErrorMessage(data, "Unable to process stock-out transaction.")
+        );
       }
 
-      setTransactionMessage(
-        data.message || "Stock-out transaction completed successfully."
-      );
+      notify(data.message || "Stock-out transaction completed successfully.");
 
       // Clear Stock Out form
       setStockOutItem("");
@@ -349,8 +537,7 @@ export default function StockActionsPage() {
       setStockOutReferenceNo("");
       setStockOutRemarks("");
 
-      setIsModalOpen(false);
-      setActiveAction(null);
+      closeModal();
     } catch (err) {
       setTransactionError(
         err instanceof Error
@@ -364,7 +551,6 @@ export default function StockActionsPage() {
 
   // Handle Stock Adjustment transaction
   const handleAdjustmentSubmit = async () => {
-    setTransactionMessage("");
     setTransactionError("");
 
     if (
@@ -410,23 +596,12 @@ export default function StockActionsPage() {
       const data = await response.json().catch(() => ({}));
 
       if (!response.ok) {
-        const detail = data.detail;
-
-        const errorMessage = Array.isArray(detail)
-          ? detail
-              .map((item: { msg?: string }) => item.msg)
-              .filter(Boolean)
-              .join(", ")
-          : typeof detail === "string"
-          ? detail
-          : data.message || "Unable to process stock adjustment.";
-
-        throw new Error(errorMessage);
+        throw new Error(
+          apiErrorMessage(data, "Unable to process stock adjustment.")
+        );
       }
 
-      setTransactionMessage(
-        data.message || "Stock adjustment completed successfully."
-      );
+      notify(data.message || "Stock adjustment completed successfully.");
 
       // Clear Adjustment form
       setAdjustmentItem("");
@@ -436,8 +611,7 @@ export default function StockActionsPage() {
       setAdjustmentReferenceNo("");
       setAdjustmentRemarks("");
 
-      setIsModalOpen(false);
-      setActiveAction(null);
+      closeModal();
     } catch (err) {
       setTransactionError(
         err instanceof Error
@@ -451,7 +625,6 @@ export default function StockActionsPage() {
 
   // Handle Stock Transfer transaction
   const handleTransferSubmit = async () => {
-    setTransactionMessage("");
     setTransactionError("");
 
     if (
@@ -501,23 +674,12 @@ export default function StockActionsPage() {
       const data = await response.json().catch(() => ({}));
 
       if (!response.ok) {
-        const detail = data.detail;
-
-        const errorMessage = Array.isArray(detail)
-          ? detail
-              .map((item: { msg?: string }) => item.msg)
-              .filter(Boolean)
-              .join(", ")
-          : typeof detail === "string"
-          ? detail
-          : data.message || "Unable to process stock transfer.";
-
-        throw new Error(errorMessage);
+        throw new Error(
+          apiErrorMessage(data, "Unable to process stock transfer.")
+        );
       }
 
-      setTransactionMessage(
-        data.message || "Stock transfer completed successfully."
-      );
+      notify(data.message || "Stock transfer completed successfully.");
 
       // Clear Transfer form
       setTransferItem("");
@@ -527,8 +689,7 @@ export default function StockActionsPage() {
       setTransferReferenceNo("");
       setTransferRemarks("");
 
-      setIsModalOpen(false);
-      setActiveAction(null);
+      closeModal();
     } catch (err) {
       setTransactionError(
         err instanceof Error
@@ -540,746 +701,349 @@ export default function StockActionsPage() {
     }
   };
 
+  const ready = !loading && !error;
+  const showModal = ready && isModalOpen;
+
   return (
-    <DashboardLayout>
-      <div className="space-y-6 p-6">
-        {/* Page Description */}
-        <p className="text-sm text-[#374151]">
-          Manage inventory transactions and stock movements.
-        </p>
+    <DashboardLayout title="Stock Actions">
+      <div className="flex h-full min-h-[360px] flex-col items-center justify-center gap-4">
+        {/* Loading and error messages */}
+        {loading && <StateMessage>Loading items and warehouses...</StateMessage>}
+        {error && <StateMessage tone="error">{error}</StateMessage>}
 
-        {/* Action Buttons */}
-        <div>
-          <div className="grid grid-cols-2 gap-4">
-            {actions.map((action) => (
-              <button
-                key={action.id}
-                onClick={() => {
-                  setTransactionMessage("");
-                  setTransactionError("");
-                  setActiveAction(action.id);
-                  setIsModalOpen(true);
-                }}
-                className={`flex min-h-24 flex-col items-center justify-center gap-2 rounded-xl border-2 p-4 font-medium transition ${
-                  activeAction === action.id
-                    ? "border-[#24363B] bg-[#35636B] text-white"
-                    : "border-[#8FAEB4] bg-white text-[#1F3338] hover:border-[#35636B] hover:bg-[#E5F0F1]"
-                }`}
+        {/* The four actions */}
+        <section
+          aria-label="Stock actions"
+          className="grid w-full max-w-2xl grid-cols-2 gap-3 sm:gap-4"
+        >
+          {actionTiles.map(({ id, label, description, Icon, iconCls }) => (
+            <button
+              key={id}
+              type="button"
+              disabled={!ready}
+              onClick={() => {
+                setTransactionError("");
+                setActiveAction(id);
+                setIsModalOpen(true);
+              }}
+              className="flex min-h-[150px] flex-col items-center justify-start gap-3 rounded-2xl pt-6 sm:pt-8 border border-[#DCE7EA] bg-white px-4 pb-4 text-center shadow-sm transition-colors hover:border-[#365f68] hover:bg-[#F2F7F8] disabled:cursor-not-allowed disabled:opacity-50 sm:min-h-[190px]"
+            >
+              <span
+                className={`flex h-14 w-14 shrink-0 items-center justify-center rounded-2xl ${iconCls}`}
               >
-                <span className="text-2xl">{action.icon}</span>
-                <span>{action.label}</span>
-              </button>
-            ))}
-          </div>
-        </div>
+                <Icon className="h-7 w-7" aria-hidden="true" />
+              </span>
+              <span className="min-w-0">
+                <span className="block text-lg font-bold text-[#1F3338]">
+                  {label}
+                </span>
+                <span className="mt-0.5 block text-sm text-[#4A656B]">
+                  {description}
+                </span>
+              </span>
+            </button>
+          ))}
+        </section>
 
-        {/* Loading and Error Messages */}
-        {loading && (
-          <p className="text-sm text-[#374151]">
-            Loading items and warehouses...
-          </p>
-        )}
-
-        {error && (
-          <div className="rounded-lg border border-red-200 bg-red-50 p-4 text-sm text-red-700">
-            {error}
-          </div>
-        )}
-
-        {transactionMessage && (
-          <div className="rounded-lg border border-green-200 bg-green-50 p-4 text-sm text-green-700">
-            {transactionMessage}
-          </div>
-        )}
-
-        {transactionError && (
-          <div className="rounded-lg border border-red-200 bg-red-50 p-4 text-sm text-red-700">
-            {transactionError}
-          </div>
-        )}
-
-        {/* Stock In Form */}
-        {!loading && !error && isModalOpen && activeAction === "stock-in" && (
-          <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4 backdrop-blur-sm">
-            <div className="relative max-h-[85vh] w-full max-w-3xl overflow-y-auto rounded-xl border border-[#DCE7EA] bg-white p-6 shadow-xl">
-              <div className="mb-6">
-                <h2 className="text-lg font-semibold text-[#1F3338]">
-                  Stock In
-                </h2>
-                <p className="mt-1 text-sm text-[#374151]">
-                  Record items physically received from Procurement or Production.
-                </p>
-              </div>
-
-              <div className="grid grid-cols-1 gap-5 md:grid-cols-2">
-                {/* Item */}
-                <div>
-                  <label className="mb-2 block text-sm font-medium text-[#FFFFFF]">
-                    Select Item <span className="text-red-500">*</span>
-                  </label>
-
-                  <Select
-                    options={items}
-                    getOptionLabel={(item) =>
-                      `${item.SKU} - ${item.Item_Name} (${item.ItemType})`
-                    }
-                    getOptionValue={(item) => String(item.IM_ID)}
-                    value={
-                      items.find(
-                        (item) => String(item.IM_ID) === selectedItem
-                      ) ?? null
-                    }
-                    onChange={(selectedOption) =>
-                      setSelectedItem(
-                        selectedOption ? String(selectedOption.IM_ID) : ""
-                      )
-                    }
-                    isClearable
-                    placeholder="Search or choose an item..."
-                    noOptionsMessage={() => "No item found"}
-                    styles={selectStyles}
-                  />
-                </div>
-
-                {/* Warehouse */}
-                <div>
-                  <label className="mb-2 block text-sm font-medium text-[#1F3338]">
-                    Select Warehouse <span className="text-red-500">*</span>
-                  </label>
-
-                  <Select
-                    options={warehouses}
-                    getOptionLabel={(warehouse) =>
-                      `${warehouse.Warehouse_Name} - ${warehouse.Location}`
-                    }
-                    getOptionValue={(warehouse) => String(warehouse.WH_ID)}
-                    value={
-                      warehouses.find(
-                        (warehouse) =>
-                          String(warehouse.WH_ID) === selectedWarehouse
-                      ) ?? null
-                    }
-                    onChange={(selectedOption) =>
-                      setSelectedWarehouse(
-                        selectedOption ? String(selectedOption.WH_ID) : ""
-                      )
-                    }
-                    isClearable
-                    placeholder="Search or choose a warehouse..."
-                    noOptionsMessage={() => "No warehouse found"}
-                    styles={selectStyles}
-                  />
-                </div>
-
-                {/* Quantity */}
-                <div>
-                  <label className="mb-2 block text-sm font-medium text-[#1F3338]">
-                    Quantity Received <span className="text-red-500">*</span>
-                  </label>
-
-                  <input
-                    type="number"
-                    min="1"
-                    value={quantity}
-                    onChange={(e) => setQuantity(e.target.value)}
-                    placeholder="Enter quantity received"
-                    className="w-full rounded-lg border border-[#8FAEB4] px-3 py-3 text-sm text-[#111827] placeholder:text-[#4B5563] outline-none focus:border-[#35636B]"
-                  />
-                </div>
-
-                {/* Reorder Level */}
-                <div>
-                  <label className="mb-2 block text-sm font-medium text-[#1F3338]">
-                    Reorder Level
-                  </label>
-
-                  <input
-                    type="number"
-                    min="0"
-                    value={reorderLevel}
-                    onChange={(e) => setReorderLevel(e.target.value)}
-                    placeholder="Enter reorder level if needed"
-                    className="w-full rounded-lg border border-[#8FAEB4] px-3 py-3 text-sm text-[#111827] placeholder:text-[#4B5563] outline-none focus:border-[#35636B]"
-                  />
-
-                  <p className="mt-1 text-xs text-[#374151]">
-                    Required when creating a new stock record.
-                  </p>
-                </div>
-
-                {/* Reference Number */}
-                <div>
-                  <label className="mb-2 block text-sm font-medium text-[#1F3338]">
-                    Reference Number
-                  </label>
-
-                  <input
-                    type="text"
-                    value={referenceNo}
-                    onChange={(e) => setReferenceNo(e.target.value)}
-                    placeholder="Enter PO or production reference"
-                    className="w-full rounded-lg border border-[#8FAEB4] px-3 py-3 text-sm text-[#111827] placeholder:text-[#4B5563] outline-none focus:border-[#35636B]"
-                  />
-                </div>
-
-                {/* Remarks */}
-                <div>
-                  <label className="mb-2 block text-sm font-medium text-[#1F3338]">
-                    Remarks
-                  </label>
-
-                  <input
-                    type="text"
-                    value={remarks}
-                    onChange={(e) => setRemarks(e.target.value)}
-                    placeholder="Enter additional notes"
-                    className="w-full rounded-lg border border-[#8FAEB4] px-3 py-3 text-sm text-[#111827] placeholder:text-[#4B5563] outline-none focus:border-[#35636B]"
-                  />
-                </div>
-              </div>
-
-              <div className="mt-6 flex justify-end gap-3 border-t border-[#DCE7EA] pt-5">
-                <button
-                  type="button"
-                  onClick={() => {
-                    setIsModalOpen(false);
-                    setActiveAction(null);
-                  }}
-                  className="rounded-lg border border-[#8FAEB4] bg-white px-5 py-2.5 text-sm font-medium text-[#1F3338] hover:bg-[#F2F7F8]"
-                >
-                  Cancel
-                </button>
-
-                <button
-                  type="button"
-                  onClick={handleStockInSubmit}
-                  disabled={stockInSubmitting}
-                  className="rounded-lg bg-[#35636B] px-5 py-2.5 text-sm font-medium text-white hover:bg-[#294F56] disabled:cursor-not-allowed disabled:opacity-50"
-                >
-                  {stockInSubmitting ? "Processing..." : "Save Transaction"}
-                </button>
-              </div>
+        {/* Stock In */}
+        {showModal && activeAction === "stock-in" && (
+          <ActionModal
+            title="Stock In"
+            subtitle="Record items physically received from Procurement or Production."
+            formId="stock-in-form"
+            submitting={stockInSubmitting}
+            error={transactionError}
+            onSubmit={handleStockInSubmit}
+            onClose={closeModal}
+          >
+            <div className="sm:col-span-2">
+              <Field label="Item *">
+                <ItemSelect items={items} value={selectedItem} onChange={setSelectedItem} />
+              </Field>
             </div>
-          </div>
+
+            <Field label="Warehouse *">
+              <WarehouseSelect
+                warehouses={warehouses}
+                value={selectedWarehouse}
+                onChange={setSelectedWarehouse}
+              />
+            </Field>
+
+            <Field label="Quantity received *">
+              <input
+                type="number"
+                min="1"
+                inputMode="numeric"
+                value={quantity}
+                onChange={(e) => setQuantity(e.target.value)}
+                placeholder="Enter quantity received"
+                className={inputCls}
+              />
+            </Field>
+
+            <Field label="Reorder level" hint="Required when creating a new stock record.">
+              <input
+                type="number"
+                min="0"
+                inputMode="numeric"
+                value={reorderLevel}
+                onChange={(e) => setReorderLevel(e.target.value)}
+                placeholder="Enter reorder level if needed"
+                className={inputCls}
+              />
+            </Field>
+
+            <Field label="Reference number">
+              <input
+                type="text"
+                value={referenceNo}
+                onChange={(e) => setReferenceNo(e.target.value)}
+                placeholder="Enter PO or production reference"
+                className={inputCls}
+              />
+            </Field>
+
+            <div className="sm:col-span-2">
+              <Field label="Remarks">
+                <input
+                  type="text"
+                  value={remarks}
+                  onChange={(e) => setRemarks(e.target.value)}
+                  placeholder="Enter additional notes"
+                  className={inputCls}
+                />
+              </Field>
+            </div>
+          </ActionModal>
         )}
 
-        {/* Stock Out Form */}
-        {!loading && !error && isModalOpen && activeAction === "stock-out" && (
-          <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4 backdrop-blur-sm">
-            <div className="relative max-h-[85vh] w-full max-w-3xl overflow-y-auto rounded-xl border border-[#8FAEB4] bg-white p-6 shadow-xl">
-              <div className="mb-6">
-                <h2 className="text-lg font-semibold text-[#1F3338]">
-                  Stock Out
-                </h2>
-                <p className="mt-1 text-sm text-[#374151]">
-                  Record items released from the warehouse for Sales, Production, or other purposes.
-                </p>
-              </div>
-
-              <div className="grid grid-cols-1 gap-5 md:grid-cols-2">
-                {/* Item */}
-                <div>
-                  <label className="mb-2 block text-sm font-medium text-[#1F3338]">
-                    Select Item <span className="text-red-500">*</span>
-                  </label>
-
-                  <Select
-                    options={items}
-                    getOptionLabel={(item) =>
-                      `${item.SKU} - ${item.Item_Name} (${item.ItemType})`
-                    }
-                    getOptionValue={(item) => String(item.IM_ID)}
-                    value={
-                      items.find(
-                        (item) => String(item.IM_ID) === stockOutItem
-                      ) ?? null
-                    }
-                    onChange={(selectedOption) =>
-                      setStockOutItem(
-                        selectedOption ? String(selectedOption.IM_ID) : ""
-                      )
-                    }
-                    isClearable
-                    placeholder="Search or choose an item..."
-                    noOptionsMessage={() => "No item found"}
-                    styles={selectStyles}
-                  />
-                </div>
-
-                {/* Warehouse */}
-                <div>
-                  <label className="mb-2 block text-sm font-medium text-[#1F3338]">
-                    Select Warehouse <span className="text-red-500">*</span>
-                  </label>
-
-                  <Select
-                    options={warehouses}
-                    getOptionLabel={(warehouse) =>
-                      `${warehouse.Warehouse_Name} - ${warehouse.Location}`
-                    }
-                    getOptionValue={(warehouse) => String(warehouse.WH_ID)}
-                    value={
-                      warehouses.find(
-                        (warehouse) =>
-                          String(warehouse.WH_ID) === stockOutWarehouse
-                      ) ?? null
-                    }
-                    onChange={(selectedOption) =>
-                      setStockOutWarehouse(
-                        selectedOption ? String(selectedOption.WH_ID) : ""
-                      )
-                    }
-                    isClearable
-                    placeholder="Search or choose a warehouse..."
-                    noOptionsMessage={() => "No warehouse found"}
-                    styles={selectStyles}
-                  />
-                </div>
-
-                {/* Quantity */}
-                <div>
-                  <label className="mb-2 block text-sm font-medium text-[#1F3338]">
-                    Quantity to Release <span className="text-red-500">*</span>
-                  </label>
-
-                  <input
-                    type="number"
-                    min="1"
-                    step="1"
-                    value={stockOutQuantity}
-                    onChange={(e) => setStockOutQuantity(e.target.value)}
-                    placeholder="Enter quantity to release"
-                    className="w-full rounded-lg border border-[#8FAEB4] px-3 py-3 text-sm text-[#111827] placeholder:text-[#4B5563] outline-none focus:border-[#35636B]"
-                  />
-                </div>
-
-                {/* Release Purpose */}
-                <div>
-                  <label className="mb-2 block text-sm font-medium text-[#1F3338]">
-                    Release Purpose <span className="text-red-500">*</span>
-                  </label>
-
-                  <select
-                    value={releasePurpose}
-                    onChange={(e) => setReleasePurpose(e.target.value)}
-                    className="w-full rounded-lg border border-[#8FAEB4] bg-white px-3 py-3 text-sm text-[#111827] outline-none focus:border-[#35636B]"
-                  >
-                    <option value="">Select purpose</option>
-                    <option value="Sales">Sales</option>
-                    <option value="Production">Production</option>
-                    <option value="Other">Other</option>
-                  </select>
-                </div>
-
-                {/* Reference Number */}
-                <div>
-                  <label className="mb-2 block text-sm font-medium text-[#1F3338]">
-                    Reference Number
-                  </label>
-
-                  <input
-                    type="text"
-                    value={stockOutReferenceNo}
-                    onChange={(e) => setStockOutReferenceNo(e.target.value)}
-                    placeholder="Enter sales or production reference"
-                    className="w-full rounded-lg border border-[#8FAEB4] px-3 py-3 text-sm text-[#111827] placeholder:text-[#4B5563] outline-none focus:border-[#35636B]"
-                  />
-                </div>
-
-                {/* Remarks */}
-                <div>
-                  <label className="mb-2 block text-sm font-medium text-[#1F3338]">
-                    Remarks
-                  </label>
-
-                  <input
-                    type="text"
-                    value={stockOutRemarks}
-                    onChange={(e) => setStockOutRemarks(e.target.value)}
-                    placeholder="Enter additional notes"
-                    className="w-full rounded-lg border border-[#8FAEB4] px-3 py-3 text-sm text-[#111827] placeholder:text-[#4B5563] outline-none focus:border-[#35636B]"
-                  />
-                </div>
-              </div>
-
-              <div className="mt-6 flex justify-end gap-3 border-t border-[#8FAEB4] pt-5">
-                <button
-                  type="button"
-                  onClick={() => {
-                    setIsModalOpen(false);
-                    setActiveAction(null);
-                  }}
-                  disabled={stockOutSubmitting}
-                  className="rounded-lg border border-[#8FAEB4] bg-white px-5 py-2.5 text-sm font-medium text-[#1F3338] hover:bg-[#F2F7F8] disabled:cursor-not-allowed disabled:opacity-50"
-                >
-                  Cancel
-                </button>
-
-                <button
-                  type="button"
-                  onClick={handleStockOutSubmit}
-                  disabled={stockOutSubmitting}
-                  className={`rounded-lg bg-[#35636B] px-5 py-2.5 text-sm font-medium text-white ${
-                    stockOutSubmitting
-                      ? "cursor-not-allowed opacity-50"
-                      : "hover:bg-[#294F56]"
-                  }`}
-                >
-                  {stockOutSubmitting ? "Processing..." : "Save Transaction"}
-                </button>
-              </div>
+        {/* Stock Out */}
+        {showModal && activeAction === "stock-out" && (
+          <ActionModal
+            title="Stock Out"
+            subtitle="Record items released from the warehouse for Sales, Production, or other purposes."
+            formId="stock-out-form"
+            submitting={stockOutSubmitting}
+            error={transactionError}
+            onSubmit={handleStockOutSubmit}
+            onClose={closeModal}
+          >
+            <div className="sm:col-span-2">
+              <Field label="Item *">
+                <ItemSelect items={items} value={stockOutItem} onChange={setStockOutItem} />
+              </Field>
             </div>
-          </div>
+
+            <Field label="Warehouse *">
+              <WarehouseSelect
+                warehouses={warehouses}
+                value={stockOutWarehouse}
+                onChange={setStockOutWarehouse}
+              />
+            </Field>
+
+            <Field label="Quantity to release *">
+              <input
+                type="number"
+                min="1"
+                step="1"
+                inputMode="numeric"
+                value={stockOutQuantity}
+                onChange={(e) => setStockOutQuantity(e.target.value)}
+                placeholder="Enter quantity to release"
+                className={inputCls}
+              />
+            </Field>
+
+            <Field label="Release purpose *">
+              <select
+                value={releasePurpose}
+                onChange={(e) => setReleasePurpose(e.target.value)}
+                className={inputCls}
+              >
+                <option value="">Select purpose</option>
+                <option value="Sales">Sales</option>
+                <option value="Production">Production</option>
+                <option value="Other">Other</option>
+              </select>
+            </Field>
+
+            <Field label="Reference number">
+              <input
+                type="text"
+                value={stockOutReferenceNo}
+                onChange={(e) => setStockOutReferenceNo(e.target.value)}
+                placeholder="Enter sales or production reference"
+                className={inputCls}
+              />
+            </Field>
+
+            <div className="sm:col-span-2">
+              <Field label="Remarks">
+                <input
+                  type="text"
+                  value={stockOutRemarks}
+                  onChange={(e) => setStockOutRemarks(e.target.value)}
+                  placeholder="Enter additional notes"
+                  className={inputCls}
+                />
+              </Field>
+            </div>
+          </ActionModal>
         )}
 
-        {/* Stock Adjustment Form */}
-        {!loading && !error && isModalOpen && activeAction === "adjustment" && (
-          <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4 backdrop-blur-sm">
-            <div className="relative max-h-[85vh] w-full max-w-3xl overflow-y-auto rounded-xl border border-[#8FAEB4] bg-white p-6 shadow-xl">
-              <div className="mb-6">
-                <h2 className="text-2xl font-bold text-[#1F3338]">
-                  Stock Adjustment
-                </h2>
-                <p className="mt-1 text-sm text-[#374151]">
-                  Update inventory records based on the actual physical stock count.
-                </p>
-              </div>
-
-              <div className="grid grid-cols-1 gap-5 md:grid-cols-2">
-                {/* Item */}
-                <div>
-                  <label className="mb-2 block text-sm font-medium text-[#1F3338]">
-                    Select Item *
-                  </label>
-
-                  <Select
-                    options={items}
-                    getOptionLabel={(item) =>
-                      `${item.SKU} - ${item.Item_Name} (${item.ItemType})`
-                    }
-                    getOptionValue={(item) => String(item.IM_ID)}
-                    value={
-                      items.find(
-                        (item) => String(item.IM_ID) === adjustmentItem
-                      ) ?? null
-                    }
-                    onChange={(selectedOption) =>
-                      setAdjustmentItem(
-                        selectedOption ? String(selectedOption.IM_ID) : ""
-                      )
-                    }
-                    isClearable
-                    placeholder="Search or choose an item..."
-                    noOptionsMessage={() => "No item found"}
-                    styles={selectStyles}
-                  />
-                </div>
-
-                {/* Warehouse */}
-                <div>
-                  <label className="mb-2 block text-sm font-medium text-[#1F3338]">
-                    Select Warehouse *
-                  </label>
-
-                  <Select
-                    options={warehouses}
-                    getOptionLabel={(warehouse) =>
-                      `${warehouse.Warehouse_Name} - ${warehouse.Location}`
-                    }
-                    getOptionValue={(warehouse) => String(warehouse.WH_ID)}
-                    value={
-                      warehouses.find(
-                        (warehouse) =>
-                          String(warehouse.WH_ID) === adjustmentWarehouse
-                      ) ?? null
-                    }
-                    onChange={(selectedOption) =>
-                      setAdjustmentWarehouse(
-                        selectedOption ? String(selectedOption.WH_ID) : ""
-                      )
-                    }
-                    isClearable
-                    placeholder="Search or choose a warehouse..."
-                    noOptionsMessage={() => "No warehouse found"}
-                    styles={selectStyles}
-                  />
-                </div>
-
-                {/* Physical Count */}
-                <div>
-                  <label className="mb-2 block text-sm font-medium text-[#1F3338]">
-                    Actual Physical Count *
-                  </label>
-
-                  <input
-                    type="number"
-                    min="0"
-                    value={physicalCount}
-                    onChange={(e) => setPhysicalCount(e.target.value)}
-                    placeholder="Enter actual quantity counted"
-                    className="w-full rounded-lg border border-[#8FAEB4] bg-white px-4 py-3 text-[#111827] placeholder:text-[#4B5563] outline-none focus:border-[#35636B]"
-                  />
-                </div>
-
-                {/* Adjustment Reason */}
-                <div>
-                  <label className="mb-2 block text-sm font-medium text-[#1F3338]">
-                    Adjustment Reason *
-                  </label>
-
-                  <select
-                    value={adjustmentReason}
-                    onChange={(e) => setAdjustmentReason(e.target.value)}
-                    className="w-full rounded-lg border border-[#8FAEB4] bg-white px-4 py-3 text-[#111827] outline-none focus:border-[#35636B]"
-                  >
-                    <option value="">Select reason</option>
-                    <option value="Damaged">Damaged</option>
-                    <option value="Lost">Lost</option>
-                    <option value="Found">Found</option>
-                    <option value="Counting Error">Counting Error</option>
-                    <option value="Other">Other</option>
-                  </select>
-                </div>
-
-                {/* Reference Number */}
-                <div>
-                  <label className="mb-2 block text-sm font-medium text-[#1F3338]">
-                    Reference Number
-                  </label>
-
-                  <input
-                    type="text"
-                    value={adjustmentReferenceNo}
-                    onChange={(e) =>
-                      setAdjustmentReferenceNo(e.target.value)
-                    }
-                    placeholder="Enter adjustment reference"
-                    className="w-full rounded-lg border border-[#8FAEB4] bg-white px-4 py-3 text-[#111827] placeholder:text-[#4B5563] outline-none focus:border-[#35636B]"
-                  />
-                </div>
-
-                {/* Remarks */}
-                <div>
-                  <label className="mb-2 block text-sm font-medium text-[#1F3338]">
-                    Remarks
-                  </label>
-
-                  <input
-                    type="text"
-                    value={adjustmentRemarks}
-                    onChange={(e) => setAdjustmentRemarks(e.target.value)}
-                    placeholder="Enter additional notes"
-                    className="w-full rounded-lg border border-[#8FAEB4] bg-white px-4 py-3 text-[#111827] placeholder:text-[#4B5563] outline-none focus:border-[#35636B]"
-                  />
-                </div>
-              </div>
-
-              <div className="mt-6 flex justify-end gap-3 border-t border-[#8FAEB4] pt-5">
-                <button
-                  type="button"
-                  onClick={() => {
-                    setIsModalOpen(false);
-                    setActiveAction(null);
-                  }}
-                  className="rounded-lg border border-[#8FAEB4] px-5 py-2.5 font-medium text-[#1F3338] transition hover:bg-[#E5F0F1]"
-                >
-                  Cancel
-                </button>
-
-                <button
-                  type="button"
-                  onClick={handleAdjustmentSubmit}
-                  disabled={adjustmentSubmitting}
-                  className="rounded-lg bg-[#35636B] px-5 py-2.5 font-medium text-white transition hover:bg-[#294F56] disabled:cursor-not-allowed disabled:opacity-50"
-                >
-                  {adjustmentSubmitting
-                    ? "Processing..."
-                    : "Save Transaction"}
-                </button>
-              </div>
+        {/* Stock Adjustment */}
+        {showModal && activeAction === "adjustment" && (
+          <ActionModal
+            title="Stock Adjustment"
+            subtitle="Update inventory records based on the actual physical stock count."
+            formId="adjustment-form"
+            submitting={adjustmentSubmitting}
+            error={transactionError}
+            onSubmit={handleAdjustmentSubmit}
+            onClose={closeModal}
+          >
+            <div className="sm:col-span-2">
+              <Field label="Item *">
+                <ItemSelect items={items} value={adjustmentItem} onChange={setAdjustmentItem} />
+              </Field>
             </div>
-          </div>
+
+            <Field label="Warehouse *">
+              <WarehouseSelect
+                warehouses={warehouses}
+                value={adjustmentWarehouse}
+                onChange={setAdjustmentWarehouse}
+              />
+            </Field>
+
+            <Field label="Actual physical count *">
+              <input
+                type="number"
+                min="0"
+                inputMode="numeric"
+                value={physicalCount}
+                onChange={(e) => setPhysicalCount(e.target.value)}
+                placeholder="Enter actual quantity counted"
+                className={inputCls}
+              />
+            </Field>
+
+            <Field label="Adjustment reason *">
+              <select
+                value={adjustmentReason}
+                onChange={(e) => setAdjustmentReason(e.target.value)}
+                className={inputCls}
+              >
+                <option value="">Select reason</option>
+                <option value="Damaged">Damaged</option>
+                <option value="Lost">Lost</option>
+                <option value="Found">Found</option>
+                <option value="Counting Error">Counting Error</option>
+                <option value="Other">Other</option>
+              </select>
+            </Field>
+
+            <Field label="Reference number">
+              <input
+                type="text"
+                value={adjustmentReferenceNo}
+                onChange={(e) => setAdjustmentReferenceNo(e.target.value)}
+                placeholder="Enter adjustment reference"
+                className={inputCls}
+              />
+            </Field>
+
+            <div className="sm:col-span-2">
+              <Field label="Remarks">
+                <input
+                  type="text"
+                  value={adjustmentRemarks}
+                  onChange={(e) => setAdjustmentRemarks(e.target.value)}
+                  placeholder="Enter additional notes"
+                  className={inputCls}
+                />
+              </Field>
+            </div>
+          </ActionModal>
         )}
 
-        {/* Stock Transfer Form */}
-        {!loading && !error && isModalOpen && activeAction === "transfer" && (
-          <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4 backdrop-blur-sm">
-            <div className="relative max-h-[85vh] w-full max-w-3xl overflow-y-auto rounded-xl border border-[#8FAEB4] bg-white p-6 shadow-xl">
-              <div className="mb-6">
-                <h2 className="text-2xl font-bold text-[#1F3338]">
-                  Stock Transfer
-                </h2>
-                <p className="mt-1 text-sm text-[#374151]">
-                  Transfer items from one warehouse to another.
-                </p>
-              </div>
-
-              <div className="grid grid-cols-1 gap-5 md:grid-cols-2">
-                {/* Item */}
-                <div>
-                  <label className="mb-2 block text-sm font-medium text-[#1F3338]">
-                    Select Item *
-                  </label>
-
-                  <Select
-                    options={items}
-                    getOptionLabel={(item) =>
-                      `${item.SKU} - ${item.Item_Name} (${item.ItemType})`
-                    }
-                    getOptionValue={(item) => String(item.IM_ID)}
-                    value={
-                      items.find(
-                        (item) => String(item.IM_ID) === transferItem
-                      ) ?? null
-                    }
-                    onChange={(selectedOption) =>
-                      setTransferItem(
-                        selectedOption ? String(selectedOption.IM_ID) : ""
-                      )
-                    }
-                    isClearable
-                    placeholder="Search or choose an item..."
-                    noOptionsMessage={() => "No item found"}
-                    styles={selectStyles}
-                  />
-                </div>
-
-                {/* Source Warehouse */}
-                <div>
-                  <label className="mb-2 block text-sm font-medium text-[#1F3338]">
-                    Source Warehouse *
-                  </label>
-
-                  <Select
-                    options={warehouses}
-                    getOptionLabel={(warehouse) =>
-                      `${warehouse.Warehouse_Name} - ${warehouse.Location}`
-                    }
-                    getOptionValue={(warehouse) => String(warehouse.WH_ID)}
-                    value={
-                      warehouses.find(
-                        (warehouse) =>
-                          String(warehouse.WH_ID) === sourceWarehouse
-                      ) ?? null
-                    }
-                    onChange={(selectedOption) =>
-                      setSourceWarehouse(
-                        selectedOption ? String(selectedOption.WH_ID) : ""
-                      )
-                    }
-                    isClearable
-                    placeholder="Search source warehouse..."
-                    noOptionsMessage={() => "No warehouse found"}
-                    styles={selectStyles}
-                  />
-                </div>
-
-                {/* Destination Warehouse */}
-                <div>
-                  <label className="mb-2 block text-sm font-medium text-[#1F3338]">
-                    Destination Warehouse *
-                  </label>
-
-                  <Select
-                    options={warehouses}
-                    getOptionLabel={(warehouse) =>
-                      `${warehouse.Warehouse_Name} - ${warehouse.Location}`
-                    }
-                    getOptionValue={(warehouse) => String(warehouse.WH_ID)}
-                    value={
-                      warehouses.find(
-                        (warehouse) =>
-                          String(warehouse.WH_ID) === destinationWarehouse
-                      ) ?? null
-                    }
-                    onChange={(selectedOption) =>
-                      setDestinationWarehouse(
-                        selectedOption ? String(selectedOption.WH_ID) : ""
-                      )
-                    }
-                    isClearable
-                    placeholder="Search destination warehouse..."
-                    noOptionsMessage={() => "No warehouse found"}
-                    styles={selectStyles}
-                  />
-                </div>
-
-                {/* Transfer Quantity */}
-                <div>
-                  <label className="mb-2 block text-sm font-medium text-[#1F3338]">
-                    Quantity to Transfer *
-                  </label>
-
-                  <input
-                    type="number"
-                    min="1"
-                    value={transferQuantity}
-                    onChange={(e) => setTransferQuantity(e.target.value)}
-                    placeholder="Enter quantity to transfer"
-                    className="w-full rounded-lg border border-[#8FAEB4] bg-white px-4 py-3 text-[#111827] placeholder:text-[#4B5563] outline-none focus:border-[#35636B]"
-                  />
-                </div>
-
-                {/* Reference Number */}
-                <div>
-                  <label className="mb-2 block text-sm font-medium text-[#1F3338]">
-                    Reference Number
-                  </label>
-
-                  <input
-                    type="text"
-                    value={transferReferenceNo}
-                    onChange={(e) =>
-                      setTransferReferenceNo(e.target.value)
-                    }
-                    placeholder="Enter reference number"
-                    className="w-full rounded-lg border border-[#8FAEB4] bg-white px-4 py-3 text-[#111827] placeholder:text-[#4B5563] outline-none focus:border-[#35636B]"
-                  />
-                </div>
-
-                {/* Remarks */}
-                <div>
-                  <label className="mb-2 block text-sm font-medium text-[#1F3338]">
-                    Remarks
-                  </label>
-
-                  <input
-                    type="text"
-                    value={transferRemarks}
-                    onChange={(e) => setTransferRemarks(e.target.value)}
-                    placeholder="Enter additional notes"
-                    className="w-full rounded-lg border border-[#8FAEB4] bg-white px-4 py-3 text-[#111827] placeholder:text-[#4B5563] outline-none focus:border-[#35636B]"
-                  />
-                </div>
-              </div>
-
-              <div className="mt-6 flex justify-end gap-3 border-t border-[#8FAEB4] pt-5">
-                <button
-                  type="button"
-                  onClick={() => {
-                    setIsModalOpen(false);
-                    setActiveAction(null);
-                  }}
-                  className="rounded-lg border border-[#8FAEB4] px-5 py-2.5 font-medium text-[#1F3338] transition hover:bg-[#E5F0F1]"
-                >
-                  Cancel
-                </button>
-
-                <button
-                  type="button"
-                  onClick={handleTransferSubmit}
-                  disabled={transferSubmitting}
-                  className="rounded-lg bg-[#35636B] px-5 py-2.5 font-medium text-white transition hover:bg-[#294F56] disabled:cursor-not-allowed disabled:opacity-50"
-                >
-                  {transferSubmitting
-                    ? "Processing..."
-                    : "Save Transaction"}
-                </button>
-              </div>
+        {/* Stock Transfer */}
+        {showModal && activeAction === "transfer" && (
+          <ActionModal
+            title="Stock Transfer"
+            subtitle="Transfer items from one warehouse to another."
+            formId="transfer-form"
+            submitting={transferSubmitting}
+            error={transactionError}
+            onSubmit={handleTransferSubmit}
+            onClose={closeModal}
+          >
+            <div className="sm:col-span-2">
+              <Field label="Item *">
+                <ItemSelect items={items} value={transferItem} onChange={setTransferItem} />
+              </Field>
             </div>
-          </div>
+
+            <Field label="Source warehouse *">
+              <WarehouseSelect
+                warehouses={warehouses}
+                value={sourceWarehouse}
+                onChange={setSourceWarehouse}
+                placeholder="Search source warehouse..."
+              />
+            </Field>
+
+            <Field label="Destination warehouse *">
+              <WarehouseSelect
+                warehouses={warehouses.filter(
+                  (warehouse) => String(warehouse.WH_ID) !== sourceWarehouse
+                )}
+                value={destinationWarehouse}
+                onChange={setDestinationWarehouse}
+                placeholder="Search destination warehouse..."
+              />
+            </Field>
+
+            <Field label="Quantity to transfer *">
+              <input
+                type="number"
+                min="1"
+                inputMode="numeric"
+                value={transferQuantity}
+                onChange={(e) => setTransferQuantity(e.target.value)}
+                placeholder="Enter quantity to transfer"
+                className={inputCls}
+              />
+            </Field>
+
+            <Field label="Reference number">
+              <input
+                type="text"
+                value={transferReferenceNo}
+                onChange={(e) => setTransferReferenceNo(e.target.value)}
+                placeholder="Enter reference number"
+                className={inputCls}
+              />
+            </Field>
+
+            <div className="sm:col-span-2">
+              <Field label="Remarks">
+                <input
+                  type="text"
+                  value={transferRemarks}
+                  onChange={(e) => setTransferRemarks(e.target.value)}
+                  placeholder="Enter additional notes"
+                  className={inputCls}
+                />
+              </Field>
+            </div>
+          </ActionModal>
         )}
       </div>
+
+      <Toast toast={toast} />
     </DashboardLayout>
   );
 }
