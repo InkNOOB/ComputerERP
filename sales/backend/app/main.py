@@ -21,7 +21,6 @@ from app.models.accounts_receivable import AccountsReceivable
 from app.models.payment_collection import PaymentCollection
 from app.models.sales_return import SalesReturn
 from app.models.sales_return_adjustment import SalesReturnAdjustment
-from app.models.finance_payment_sync import FinancePaymentSync
 from app.models.stock import Stock
 
 # Authentication models
@@ -37,6 +36,7 @@ from app.routers.accounts_receivable import router as accounts_receivable_router
 from app.routers.payment_collection import router as payment_collection_router
 from app.routers.sales_return import router as sales_return_router
 from app.routers.stock import router as stock_router
+from app.routers.attendance import router as attendance_router
 
 
 # Authentication routers
@@ -125,7 +125,7 @@ app.include_router(accounts_receivable_router)
 app.include_router(payment_collection_router)
 app.include_router(sales_return_router)
 app.include_router(stock_router)
-
+app.include_router(attendance_router)
 
 @app.get("/")
 def home():

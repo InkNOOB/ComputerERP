@@ -27,7 +27,7 @@ class SalesReturnAdjustment(Base):
             name="uq_sales_return_adjustment_return_id",
         ),
         CheckConstraint(
-            "accepted_quantity >= 0",
+            "accepted_quantity IS NULL OR accepted_quantity >= 0",
             name="ck_sales_return_adjustment_accepted_quantity",
         ),
         CheckConstraint(
@@ -47,7 +47,7 @@ class SalesReturnAdjustment(Base):
             name="ck_sales_return_adjustment_refund_status",
         ),
         CheckConstraint(
-            "item_condition IN ('Good', 'Damaged', 'Defective')",
+            "item_condition IS NULL OR item_condition IN ('Good', 'Damaged', 'Defective')",
             name="ck_sales_return_adjustment_item_condition",
         ),
         CheckConstraint(
@@ -61,67 +61,55 @@ class SalesReturnAdjustment(Base):
         primary_key=True,
         autoincrement=True,
     )
-
     return_id: Mapped[int] = mapped_column(
         Integer,
         ForeignKey("sales_return.return_id"),
         nullable=False,
     )
-
-    accepted_quantity: Mapped[int] = mapped_column(
+    accepted_quantity: Mapped[int | None] = mapped_column(
         Integer,
-        nullable=False,
+        nullable=True,
     )
-
-    item_condition: Mapped[str] = mapped_column(
+    item_condition: Mapped[str | None] = mapped_column(
         String(20),
-        nullable=False,
+        nullable=True,
     )
-
     inspection_remarks: Mapped[str | None] = mapped_column(
         Text,
         nullable=True,
     )
-
     adjusted_amount: Mapped[Decimal] = mapped_column(
         Numeric(12, 2),
         nullable=False,
     )
-
     ar_reduction_amount: Mapped[Decimal] = mapped_column(
         Numeric(12, 2),
         nullable=False,
-        default=Decimal("0"),
+        default=Decimal("0.00"),
     )
-
     refund_amount: Mapped[Decimal] = mapped_column(
         Numeric(12, 2),
         nullable=False,
-        default=Decimal("0"),
+        default=Decimal("0.00"),
     )
-
     refund_status: Mapped[str] = mapped_column(
         String(20),
         nullable=False,
         default="Not Required",
         server_default="Not Required",
     )
-
     refund_method: Mapped[str | None] = mapped_column(
         String(30),
         nullable=True,
     )
-
     refund_reference: Mapped[str | None] = mapped_column(
         String(100),
         nullable=True,
     )
-
     refunded_at: Mapped[datetime | None] = mapped_column(
         DateTime(timezone=True),
         nullable=True,
     )
-
     processed_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True),
         nullable=False,

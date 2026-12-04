@@ -9,7 +9,6 @@ from app.database import get_db
 from app.dependencies.auth import require_password_change_completed
 from app.models.accounts_receivable import AccountsReceivable
 from app.models.payment_collection import PaymentCollection
-from app.models.finance_payment_sync import FinancePaymentSync
 from app.schemas.payment_collection import (
     PaymentCollectionCreate,
     PaymentCollectionResponse,
@@ -78,11 +77,21 @@ def create_payment_collection(
             )
 
         current_balance = Decimal(str(ar_record.balance))
+        current_amount_paid = Decimal(str(ar_record.amount_paid))
 
-        if not current_balance.is_finite() or current_balance < Decimal("0"):
+        if (
+            not current_balance.is_finite()
+            or current_balance < Decimal("0")
+        ):
             raise HTTPException(
                 status_code=status.HTTP_400_BAD_REQUEST,
                 detail="Invalid accounts receivable balance.",
+            )
+
+        if not current_amount_paid.is_finite() or current_amount_paid < Decimal("0"):
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Invalid accounts receivable payment total.",
             )
 
         if current_balance == Decimal("0"):
@@ -105,28 +114,18 @@ def create_payment_collection(
             amount_paid=payment_amount,
         )
 
-        new_amount_paid = (
-            Decimal(str(ar_record.amount_paid)) + payment_amount
-        )
+        new_amount_paid = current_amount_paid + payment_amount
         new_balance = current_balance - payment_amount
 
         ar_record.amount_paid = new_amount_paid
         ar_record.balance = new_balance
         ar_record.status = (
-            "Paid" if new_balance == Decimal("0") else "Partially Paid"
+            "Paid"
+            if new_balance == Decimal("0")
+            else "Partially Paid"
         )
 
         db.add(payment)
-        db.flush()
-
-        sync_record = FinancePaymentSync(
-            payment_id=payment.payment_id,
-            sync_status="Pending",
-            attempts=0,
-        )
-
-        db.add(sync_record)
-
         db.commit()
         db.refresh(payment)
 
