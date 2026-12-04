@@ -124,7 +124,8 @@ export function Modal({
 
     const onKey = (e: KeyboardEvent) => {
       // Only the top-most pop-up reacts to Escape.
-      if (e.key === "Escape" && modalStack[modalStack.length - 1] === id) {
+      // A drop-down inside the pop-up (e.g. react-select) uses Escape to close its own menu first.
+      if (e.key === "Escape" && !e.defaultPrevented && modalStack[modalStack.length - 1] === id) {
         closeRef.current();
       }
     };
