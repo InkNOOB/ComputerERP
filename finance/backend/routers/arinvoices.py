@@ -3,10 +3,18 @@ from pydantic import BaseModel
 from psycopg.rows import dict_row
 from database import get_db_connection
 
+
+
+
+
+
+
 router = APIRouter(
     prefix="/api/arinvoices",
     tags=["Accounts Receivable"]
 )
+
+
 
 class NewARInvoicePayload(BaseModel):
     customerID: int
@@ -15,7 +23,14 @@ class NewARInvoicePayload(BaseModel):
     dueDate: str
     status: str = "Sent"
 
+class CollectARPayload(BaseModel):
+    amount: float
+    receiptDate: str | None = None
+    bankAccountID: int | None = None
+
+
 class SalesInvoiceWebhookPayload(BaseModel):
+
     salesInvoiceID: int
     customerID: int
     amount: float
@@ -153,7 +168,6 @@ def auto_sync_sales_invoices(cur):
         synced += 1
 
     return synced
-
 
 
 
@@ -483,3 +497,134 @@ def receive_sales_invoice(payload: SalesInvoiceWebhookPayload):
         raise HTTPException(status_code=400, detail=str(e))
     finally:
         conn.close()
+
+
+
+class CollectARRequest(BaseModel):
+    amount: float
+    receiptDate: str | None = None
+    bankAccountID: int | None = None
+
+
+@router.post("/api/arinvoices/{ar_invoice_id}/collect")
+def collect_ar_invoice(ar_invoice_id: int, payload: CollectARRequest):
+    conn = get_db_connection()
+    try:
+        with conn.cursor() as cur:
+            # 1. Verify ARInvoice exists and check remaining balance
+            cur.execute(
+                """
+                SELECT "arInvoiceID", "customerID", "salesInvoiceID", "amount", "remainingBalance", "status"
+                FROM public."ARInvoice"
+                WHERE "arInvoiceID" = %s
+                """,
+                (ar_invoice_id,),
+            )
+            inv = cur.fetchone()
+            if not inv:
+                raise HTTPException(status_code=404, detail="AR Invoice not found")
+
+            remaining = float(inv["remainingBalance"] if inv["remainingBalance"] is not None else inv["amount"])
+            pay_amt = round(float(payload.amount), 2)
+            if pay_amt <= 0 or pay_amt > remaining + 0.01:
+                raise HTTPException(status_code=400, detail="Collection amount exceeds remaining balance")
+
+            # 2. Find active receiver bank account (e.g., BPI Sales)
+            bank_id = payload.bankAccountID
+            if not bank_id:
+                cur.execute(
+                    """
+                    SELECT "bankAccountID"
+                    FROM public."BankAccount"
+                    WHERE "isReceiver" = TRUE
+                    ORDER BY "bankAccountID" ASC
+                    LIMIT 1
+                    """
+                )
+                bank_row = cur.fetchone()
+                if not bank_row:
+                    raise HTTPException(
+                        status_code=400,
+                        detail="No active receiver bank account found. Enable Receiver on BPI Sales first.",
+                    )
+                bank_id = bank_row["bankAccountID"]
+
+            # 3. Record customer payment in ARReceipt
+            cur.execute(
+                """
+                INSERT INTO public."ARReceipt" ("arInvoiceID", "bankAccountID", "receiptDate", "amount")
+                VALUES (%s, %s, COALESCE(%s::date, CURRENT_DATE), %s)
+                RETURNING "receiptID"
+                """,
+                (ar_invoice_id, bank_id, payload.receiptDate, pay_amt),
+            )
+            receipt_id = cur.fetchone()["receiptID"]
+
+            # 4. Update ARInvoice remainingBalance & status
+            new_balance = max(0.0, round(remaining - pay_amt, 2))
+            new_status = "Paid" if new_balance <= 0 else "Partially Paid"
+            cur.execute(
+                """
+                UPDATE public."ARInvoice"
+                SET "remainingBalance" = %s, "status" = %s
+                WHERE "arInvoiceID" = %s
+                """,
+                (new_balance, new_status, ar_invoice_id),
+            )
+
+            # 5. Post balanced JournalEntry & GeneralLedger lines (Debit Cash, Credit AR)
+            cur.execute(
+                """
+                INSERT INTO public."JournalEntry" ("journalDate", "description", "sourceModule", "referenceNo")
+                VALUES (
+                    COALESCE(%s::date, CURRENT_DATE),
+                    %s,
+                    'AR Collection',
+                    %s
+                )
+                RETURNING "journalID"
+                """,
+                (
+                    payload.receiptDate,
+                    f"Customer collection for INV-{str(ar_invoice_id).zfill(4)}",
+                    f"RCPT-{str(receipt_id).zfill(4)}",
+                ),
+            )
+            journal_id = cur.fetchone()["journalID"]
+
+            # Lookup Cash (1010) and Accounts Receivable (1100) accounts
+            cur.execute(
+                """
+                SELECT "accountID", "accountCode"
+                FROM public."ChartOfAccounts"
+                WHERE "accountCode" IN ('1010', '1100')
+                """
+            )
+            coa_map = {str(r["accountCode"]): r["accountID"] for r in cur.fetchall()}
+            if "1010" in coa_map and "1100" in coa_map:
+                cur.execute(
+                    """
+                    INSERT INTO public."GeneralLedger" ("journalID", "accountID", "debitAmount", "creditAmount")
+                    VALUES
+                        (%s, %s, %s, 0),
+                        (%s, %s, 0, %s)
+                    """,
+                    (journal_id, coa_map["1010"], pay_amt, journal_id, coa_map["1100"], pay_amt),
+                )
+
+            conn.commit()
+            return {
+                "message": "Collection recorded successfully",
+                "receiptID": receipt_id,
+                "remainingBalance": new_balance,
+                "status": new_status,
+            }
+    except HTTPException:
+        conn.rollback()
+        raise
+    except Exception as exc:
+        conn.rollback()
+        raise HTTPException(status_code=500, detail=str(exc))
+    finally:
+        conn.close()
+
